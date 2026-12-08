@@ -432,18 +432,25 @@ for sc in scenarios {
                 if recentEe.count > 3 { recentEe.removeFirst() }
 
                 if let orc = oracles[s] {
-                    func recall(_ ref: Set<UInt64>, _ window: [Set<UInt64>]) -> Double {
-                        if ref.isEmpty { return 1.0 }
-                        var hit = 0
-                        for key in ref {
-                            if window.contains(where: { $0.contains(key) }) { hit += 1 }
+                    // Fraction of oracle Top-K slots matched within the window. A tie group's slots can be
+                    // filled by any of its members, so the oracle's order among exactly tied targets does
+                    // not decide the score.
+                    func recall(_ groups: [TieGroup], _ window: [Set<UInt64>]) -> Double {
+                        var slots = 0, hit = 0
+                        for g in groups {
+                            slots += g.slots
+                            var found = 0
+                            for key in g.members where found < g.slots {
+                                if window.contains(where: { $0.contains(key) }) { found += 1 }
+                            }
+                            hit += found
                         }
-                        return Double(hit) / Double(ref.count)
+                        return slots == 0 ? 1.0 : Double(hit) / Double(slots)
                     }
-                    vtCritSum += recall(orc.vtCrit, recentVt)
-                    eeCritSum += recall(orc.eeCrit, recentEe)
-                    vtRecSum  += recall(orc.vtTopK, recentVt)
-                    eeRecSum  += recall(orc.eeTopK, recentEe)
+                    vtCritSum += recall(orc.vtCritGroups, recentVt)
+                    eeCritSum += recall(orc.eeCritGroups, recentEe)
+                    vtRecSum  += recall(orc.vtTopKGroups, recentVt)
+                    eeRecSum  += recall(orc.eeTopKGroups, recentEe)
                     let denom = max(1, orc.vtAllCount + orc.eeAllCount)
                     bloatSum += Double(r.vtV.count + r.ee0.count) / Double(denom)
                     evalN += 1
