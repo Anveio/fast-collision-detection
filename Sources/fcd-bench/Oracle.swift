@@ -4,6 +4,13 @@ import FastCollision
 
 /// Frozen, independent exact CPU spatial-hash oracle for VT and EE self-collision.
 /// Never depends on StKnn.metal or Bvh8.metal so both GPU backends are graded fairly.
+/// Oracle Top-K entries whose distance ties (within float tolerance) with other in-radius hits.
+/// `slots` is how many Top-K entries the tie group holds; any `slots` of its `members` are equally correct.
+struct TieGroup {
+    let slots: Int
+    let members: [UInt64]
+}
+
 struct ExactOracleResult {
     /// Exact VT pairs within queryRadius (per-vertex Top-K closest, K=4)
     let vtTopK: Set<UInt64>
@@ -13,6 +20,11 @@ struct ExactOracleResult {
     let eeTopK: Set<UInt64>
     /// Exact critical EE pairs with d < 0.5 * queryRadius (canonical e0 < e1)
     let eeCrit: Set<UInt64>
+    /// Tie groups covering vtTopK / vtCrit / eeTopK / eeCrit (used for scoring)
+    let vtTopKGroups: [TieGroup]
+    let vtCritGroups: [TieGroup]
+    let eeTopKGroups: [TieGroup]
+    let eeCritGroups: [TieGroup]
     /// Total exact pairs within queryRadius (for bloat ratio)
     let vtAllCount: Int
     let eeAllCount: Int
@@ -20,6 +32,40 @@ struct ExactOracleResult {
 
 enum ExactCpuOracle {
     static let creaseR2: Float = 0.0024 * 0.0024
+    /// Relative tolerance under which two squared distances count as a tie. Regular grids put many
+    /// targets at exactly the same distance, and a detector's float arithmetic may order them
+    /// differently from the oracle's sort.
+    static let tieRelTol: Float = 1.0e-5
+
+    /// Groups the first `lim` entries of distance-sorted `hits` into tie groups, each with every
+    /// in-radius hit at the same distance as a member.
+    static func appendTieGroups(
+        query: UInt32, hits: [(Float, UInt32)], lim: Int, critR2: Float,
+        topKGroups: inout [TieGroup], critGroups: inout [TieGroup]
+    ) {
+        let n = hits.count
+        var i = 0
+        while i < lim {
+            let d = hits[i].0
+            let tol = d * tieRelTol
+            var lo = i
+            while lo > 0 && d - hits[lo - 1].0 <= tol { lo -= 1 }
+            var hi = i
+            while hi + 1 < n && hits[hi + 1].0 - d <= tol { hi += 1 }
+            var members = [UInt64]()
+            var topSlots = 0, critSlots = 0
+            for j in lo...hi {
+                members.append(packKey(query, hits[j].1))
+                if j >= i && j < lim {
+                    topSlots += 1
+                    if hits[j].0 < critR2 { critSlots += 1 }
+                }
+            }
+            topKGroups.append(TieGroup(slots: topSlots, members: members))
+            if critSlots > 0 { critGroups.append(TieGroup(slots: critSlots, members: members)) }
+            i = max(i + 1, min(hi + 1, lim))
+        }
+    }
 
     @inline(__always)
     static func packKey(_ a: UInt32, _ b: UInt32) -> UInt64 {
@@ -136,6 +182,8 @@ enum ExactCpuOracle {
         // Exact VT query
         var vtTopK = Set<UInt64>()
         var vtCrit = Set<UInt64>()
+        var vtTopKGroups = [TieGroup]()
+        var vtCritGroups = [TieGroup]()
         var vtAllCount = 0
         var seenStamp = [Int32](repeating: -1, count: fCount)
 
@@ -176,6 +224,8 @@ enum ExactCpuOracle {
                 vtTopK.insert(k)
                 if hits[i].0 < critR2 { vtCrit.insert(k) }
             }
+            appendTieGroups(query: vu, hits: hits, lim: min(topK, hits.count), critR2: critR2,
+                            topKGroups: &vtTopKGroups, critGroups: &vtCritGroups)
         }
 
         // 2) Exact Edge Hash
@@ -200,6 +250,8 @@ enum ExactCpuOracle {
         // Exact EE query (canonical e0 < e1)
         var eeTopK = Set<UInt64>()
         var eeCrit = Set<UInt64>()
+        var eeTopKGroups = [TieGroup]()
+        var eeCritGroups = [TieGroup]()
         var eeAllCount = 0
         var seenE = [Int32](repeating: -1, count: eCount)
 
@@ -241,6 +293,8 @@ enum ExactCpuOracle {
                 eeTopK.insert(k)
                 if hits[i].0 < critR2 { eeCrit.insert(k) }
             }
+            appendTieGroups(query: UInt32(e), hits: hits, lim: min(topK, hits.count), critR2: critR2,
+                            topKGroups: &eeTopKGroups, critGroups: &eeCritGroups)
         }
 
         return ExactOracleResult(
@@ -248,6 +302,10 @@ enum ExactCpuOracle {
             vtCrit: vtCrit,
             eeTopK: eeTopK,
             eeCrit: eeCrit,
+            vtTopKGroups: vtTopKGroups,
+            vtCritGroups: vtCritGroups,
+            eeTopKGroups: eeTopKGroups,
+            eeCritGroups: eeCritGroups,
             vtAllCount: vtAllCount,
             eeAllCount: eeAllCount
         )

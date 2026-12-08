@@ -359,21 +359,31 @@ struct AlgoScore {
     int sceneCount = 0;
 };
 
+// Fraction of oracle Top-K slots matched by pairs emitted within the window. A tie group's
+// slots can be filled by any of its members, so the oracle's sort order among exactly tied
+// targets does not decide the score.
 static double windowRecall(
-    const std::unordered_set<uint64_t>& ref,
+    const std::vector<TieGroup>& groups,
     const std::deque<std::unordered_set<uint64_t>>& window
 ) {
-    if (ref.empty()) return 1.0;
+    int slots = 0;
     int hit = 0;
-    for (uint64_t key : ref) {
-        for (const auto& s : window) {
-            if (s.find(key) != s.end()) {
-                ++hit;
-                break;
+    for (const TieGroup& g : groups) {
+        slots += g.slots;
+        int found = 0;
+        for (uint64_t key : g.members) {
+            for (const auto& s : window) {
+                if (s.find(key) != s.end()) {
+                    ++found;
+                    break;
+                }
             }
+            if (found == g.slots) break;
         }
+        hit += found;
     }
-    return static_cast<double>(hit) / static_cast<double>(ref.size());
+    if (slots == 0) return 1.0;
+    return static_cast<double>(hit) / static_cast<double>(slots);
 }
 
 static std::string jsonEscape(const std::string& s) {
@@ -530,10 +540,10 @@ int main(int argc, char** argv) {
                     auto orcIt = oracles.find(s);
                     if (orcIt != oracles.end()) {
                         const auto& orc = orcIt->second;
-                        vtCritSum += windowRecall(orc.vtCrit, recentVt);
-                        eeCritSum += windowRecall(orc.eeCrit, recentEe);
-                        vtRecSum  += windowRecall(orc.vtTopK, recentVt);
-                        eeRecSum  += windowRecall(orc.eeTopK, recentEe);
+                        vtCritSum += windowRecall(orc.vtCritGroups, recentVt);
+                        eeCritSum += windowRecall(orc.eeCritGroups, recentEe);
+                        vtRecSum  += windowRecall(orc.vtTopKGroups, recentVt);
+                        eeRecSum  += windowRecall(orc.eeTopKGroups, recentEe);
                         const int denom = std::max(1, orc.vtAllCount + orc.eeAllCount);
                         bloatSum += static_cast<double>(stats.vt_count + stats.ee_count) / static_cast<double>(denom);
                         ++evalN;

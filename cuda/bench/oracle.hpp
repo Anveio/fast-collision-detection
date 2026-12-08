@@ -12,11 +12,22 @@
 
 namespace fcd_bench {
 
+// Oracle Top-K entries whose distance ties (within float tolerance) with other in-radius hits.
+// `slots` is how many Top-K entries the tie group holds; any `slots` of its `members` are equally correct.
+struct TieGroup {
+    int slots = 0;
+    std::vector<uint64_t> members;
+};
+
 struct ExactOracleResult {
     std::unordered_set<uint64_t> vtTopK;
     std::unordered_set<uint64_t> vtCrit;
     std::unordered_set<uint64_t> eeTopK;
     std::unordered_set<uint64_t> eeCrit;
+    std::vector<TieGroup> vtTopKGroups;
+    std::vector<TieGroup> vtCritGroups;
+    std::vector<TieGroup> eeTopKGroups;
+    std::vector<TieGroup> eeCritGroups;
     int vtAllCount = 0;
     int eeAllCount = 0;
 };
@@ -27,6 +38,46 @@ static constexpr float CREASE_R2 = 0.0024f * 0.0024f;
 
 static inline uint64_t packKey(uint32_t a, uint32_t b) {
     return (static_cast<uint64_t>(a) << 32) | static_cast<uint64_t>(b);
+}
+
+// Relative tolerance under which two squared distances count as a tie. Regular grids put many
+// targets at exactly the same distance, and a detector's float arithmetic may order them
+// differently from the oracle's sort.
+static constexpr float TIE_REL_TOL = 1.0e-5f;
+
+// Groups the first `lim` entries of distance-sorted `hits` into tie groups, each with every
+// in-radius hit at the same distance as a member.
+static inline void appendTieGroups(
+    uint32_t query,
+    const std::vector<std::pair<float, uint32_t>>& hits,
+    int lim,
+    float critR2,
+    std::vector<TieGroup>& topKGroups,
+    std::vector<TieGroup>& critGroups
+) {
+    const int n = static_cast<int>(hits.size());
+    int i = 0;
+    while (i < lim) {
+        const float d = hits[i].first;
+        const float tol = d * TIE_REL_TOL;
+        int lo = i;
+        while (lo > 0 && d - hits[lo - 1].first <= tol) --lo;
+        int hi = i;
+        while (hi + 1 < n && hits[hi + 1].first - d <= tol) ++hi;
+        TieGroup top, crit;
+        for (int j = lo; j <= hi; ++j) {
+            const uint64_t k = packKey(query, hits[j].second);
+            top.members.push_back(k);
+            crit.members.push_back(k);
+            if (j >= i && j < lim) {
+                ++top.slots;
+                if (hits[j].first < critR2) ++crit.slots;
+            }
+        }
+        topKGroups.push_back(std::move(top));
+        if (crit.slots > 0) critGroups.push_back(std::move(crit));
+        i = std::max(i + 1, std::min(hi + 1, lim));
+    }
 }
 
 struct V3 {
@@ -204,6 +255,7 @@ static inline ExactOracleResult evaluate(
             res.vtTopK.insert(k);
             if (hits[i].first < critR2) res.vtCrit.insert(k);
         }
+        appendTieGroups(v, hits, lim, critR2, res.vtTopKGroups, res.vtCritGroups);
     }
 
     // 2) Exact Edge Hash
@@ -275,6 +327,7 @@ static inline ExactOracleResult evaluate(
             res.eeTopK.insert(k);
             if (hits[i].first < critR2) res.eeCrit.insert(k);
         }
+        appendTieGroups(e, hits, lim, critR2, res.eeTopKGroups, res.eeCritGroups);
     }
 
     return res;
