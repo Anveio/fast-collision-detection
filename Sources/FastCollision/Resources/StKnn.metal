@@ -89,9 +89,13 @@ inline float closestEdgeEdgeDistSqFast(float3 p1, float3 d1, float a, float invA
     float f = dot(d2, r);
     float c = dot(d1, r);
     float b = dot(d1, d2);
-    float ae = a * e;
-    float denom = ae - b * b;
-    float s = (denom > max(1.0e-12f, 1.0e-6f * ae)) ? saturate((b * f - c * e) / denom) : 0.0f;
+    // |d1 x d2|^2 equals a*e - b*b, but the subtraction cancels for nearly parallel edges, and the
+    // old absolute 1e-12 cutoff treated every pair within ~0.6 deg (1 cm edges) to ~2 deg (5 mm
+    // edges) as parallel, overestimating their distance. Use the cross products, with a cutoff
+    // relative to the edge lengths. (d2 x r).(d1 x d2) equals b*f - c*e.
+    float3 n = cross(d1, d2);
+    float denom = dot(n, n);
+    float s = (denom > 1.0e-12f * a * e) ? saturate(dot(cross(d2, r), n) / denom) : 0.0f;
     float t = (b * s + f) * invE;
     if (t <= 0.0f) {
         t = 0.0f;
