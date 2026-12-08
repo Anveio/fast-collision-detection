@@ -3,16 +3,17 @@
 - **Idea (1–3 sentences):** <!-- What did you change and why does it help? -->
 - **Co-Author Name / Handle:** <!-- How you'd like to be credited in AUTHORS.md & the paper -->
 
-## Benchmark Results (`bash scripts/score.sh`)
-- **Hardware:** <!-- e.g., Apple M3 Max (30-core GPU), macOS 15.x -->
+## Benchmark Results (`bash scripts/score.sh` or `bash scripts/score_cuda.sh --device-only`)
+- **Hardware:** <!-- e.g., Apple M5 / NVIDIA RTX 4090 -->
 
 ### Before (`main`)
-<!-- Paste the Overall PR Summary table from `bash scripts/score.sh` on `main` -->
+<!-- Paste the Overall PR Summary table from `main` -->
 
 ### After (this PR)
-<!-- Paste the Overall PR Summary table from `bash scripts/score.sh` on your branch -->
+<!-- Paste the Overall PR Summary table from your branch -->
 
 ## Checklist
-- [ ] `Invalid == 0` on all 5 scenarios
-- [ ] Did not modify `Sources/fcd-bench/Oracle.swift` or `main.swift` (unless this is an explicit oracle bugfix PR)
+- [ ] `Invalid == 0` on all 9 Suite v2 scenarios
+- [ ] Updated both Metal and CUDA backends (if changing `st-knn` or `bvh8` algorithm)
+- [ ] Did not modify `Oracle.swift` / `main.swift` / `oracle.hpp` / `main.cpp` (unless this is an explicit oracle bugfix PR)
 - [ ] Algorithm is general (no scene-specific heuristics or hardcoded mesh dimensions)
