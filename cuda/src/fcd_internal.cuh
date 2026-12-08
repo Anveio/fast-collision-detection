@@ -21,6 +21,7 @@ struct StCudaParams {
     uint32_t hashBuckets;
     uint32_t hashMask;
     uint32_t detectCount;
+    uint32_t edgeProbePhase;
     float queryRadius;
     float invHashCell;      // 1.0f / max(queryRadius * 0.75f + avgEdgeLen * 0.65f, avgEdgeLen)
     uint32_t doHash;        // 0 = off-hash (check doHashFlag), 1 = hash (stride=1), 2 = hash + save prevPos (stride>1)

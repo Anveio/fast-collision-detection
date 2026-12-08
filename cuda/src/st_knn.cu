@@ -580,12 +580,17 @@ __global__ void st_prop_ee_kernel(
             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
 
-            // 2) Graph-JFA: pull top-2 temporal candidates from 6 adjacent edges
+            // Keep the closest seed. Rotate the other probe through the retained
+            // slots on irregular meshes; sparse lists fall back to their runner-up.
+            const uint32_t secondarySlot = 1u + u.edgeProbePhase % 3u;
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
                 if (nbrC[k] != INVALID_ID) {
                     evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, nbrC[k], pos, edges, bestId, bestD2, worstIdx, worstD2);
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(eeCandIn + nbrE[k] * CAND_STRIDE + 1u), pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    const uint32_t* seeds = eeCandIn + nbrE[k] * CAND_STRIDE;
+                    uint32_t secondary = __ldg(seeds + secondarySlot);
+                    if (secondary == INVALID_ID) secondary = __ldg(seeds + 1u);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, pos, edges, bestId, bestD2, worstIdx, worstD2);
                 }
             }
 
@@ -662,8 +667,9 @@ __global__ void st_prop_ee_kernel(
                 const uint32_t sBase = bestE0 * 8u;
                 #pragma unroll
                 for (uint32_t k = 0u; k < 4u; ++k) {
-                    const uint32_t ne = __ldg(edgeAdj8 + sBase + k);
-                    if (ne == INVALID_ID) break;
+                    const uint32_t slot = (k + u.edgeProbePhase) & 7u;
+                    const uint32_t ne = __ldg(edgeAdj8 + sBase + slot);
+                    if (ne == INVALID_ID) continue;
                     if (ne < e) {
                         atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e);
                     } else {

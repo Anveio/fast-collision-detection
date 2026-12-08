@@ -13,6 +13,7 @@ public struct CollisionMesh {
 
     // Graph-JFA + 1-ring exclusion tables
     public let vertGraph8: [UInt32]     // [V * 8]: up to 6 1-ring + 2 multi-hop jump neighbors
+    let hasExtendedVertexRings: Bool
     public let vertAdj8: [UInt32]       // [V * 8]: pure 1-ring neighbors (used by BVH8 lazy leaf exclusion)
     public let faceAdj4: [UInt32]       // [F * 4]: 3 edge-adjacent + 1 2-hop face
     public let vertFace2: [UInt32]      // [V * 2]: up to 2 incident face IDs per vertex (for reverse-neighbor feedback)
@@ -126,10 +127,12 @@ public struct CollisionMesh {
         self.compIds = comps
 
         // 4) Pure 1-ring vertAdj8 (for BVH8 lazy leaf 1-ring exclusion) + Graph-JFA vertGraph8
+        var hasExtendedRings = false
         var adj8 = [UInt32](repeating: UInt32.max, count: vCount * 8)
         var graph8 = [UInt32](repeating: UInt32.max, count: vCount * 8)
         for v in 0..<vCount {
             let r1 = vRing1[v]
+            if r1.count > 6 { hasExtendedRings = true }
             for i in 0..<min(8, r1.count) {
                 adj8[v * 8 + i] = r1[i]
             }
@@ -166,6 +169,7 @@ public struct CollisionMesh {
                 }
             }
         }
+        self.hasExtendedVertexRings = hasExtendedRings
         self.vertAdj8 = adj8
         self.vertGraph8 = graph8
 
