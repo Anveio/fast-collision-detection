@@ -75,6 +75,7 @@ private struct StKnnParams {
     var enablePatchCull: UInt32 = 0
     var invCellSizeE: Float = 1.0 / 0.02
     var doHash: UInt32 = 1
+    var edgeProbePhase: UInt32 = 0
 }
 
 private struct Bvh8Params {
@@ -765,6 +766,7 @@ public final class FastCollisionEngine {
             doHash = config.hashStride > 1 ? 2 : 1
         }
         stU.detectCount = curDetect
+        stU.edgeProbePhase = mesh.hasExtendedVertexRings ? curDetect : 0
         stU.queryRadius = qR
         stU.maxVtPairs = maxVt
         stU.maxEePairs = maxEe

@@ -24,6 +24,7 @@ struct StMetalParams {
     uint enablePatchCull;
     float invCellSizeE;
     uint doHash;            // 0 = off-hash (check doHashFlag), 1 = hash (stride=1), 2 = hash + save prevPos (stride>1)
+    uint edgeProbePhase;
 };
 
 struct StCflIndirectParams {
@@ -599,18 +600,17 @@ kernel void st_prop_ee(
             ((device uint4*)eeRevIn)[e] = uint4(INVALID_ID);
         }
         uint gBase = e * 8u;
-        uint nbrE[6] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
-        uint nbrC[6] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
-        bool hasSeed = (own.x != INVALID_ID) || (vt0.x != INVALID_ID) || (vt1.x != INVALID_ID) || hasRevE;
-        for (uint k = 0u; k < 6u; k++) {
-            uint ne = edgeAdj8[gBase + k];
-            if (ne == INVALID_ID) break;
-            nbrE[k] = ne;
-            uint c0 = eeCandIn[ne * CAND_STRIDE];
-            nbrC[k] = c0;
-            if (c0 != INVALID_ID) hasSeed = true;
+        bool hasSeed = own.x != INVALID_ID || vt0.x != INVALID_ID || vt1.x != INVALID_ID || hasRevE;
+        if (!hasSeed && effDoHash == 0u) {
+            for (uint k = 0u; k < 6u; k++) {
+                uint ne = edgeAdj8[gBase + k];
+                if (ne == INVALID_ID) break;
+                if (eeCandIn[ne * CAND_STRIDE] != INVALID_ID) {
+                    hasSeed = true;
+                    break;
+                }
+            }
         }
-
         // On hash steps an edge with no seeds still runs: step 3b below can find it a first candidate.
         if (!hasSeed && effDoHash == 0u) {
             ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
@@ -642,12 +642,18 @@ kernel void st_prop_ee(
             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
 
-            // 2) Graph-JFA: pull top-2 temporal candidates from 6 adjacent edges
+            // Keep the closest seed. Rotate the other probe through the retained
+            // slots on irregular meshes. Sparse lists fall back to their runner-up.
+            uint secondarySlot = 1u + u.edgeProbePhase % 3u;
             for (uint k = 0u; k < 6u; k++) {
-                if (nbrC[k] != INVALID_ID) {
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, nbrC[k], pos, edges, bestId, bestD2, worstIdx, worstD2);
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, eeCandIn[nbrE[k] * CAND_STRIDE + 1u], pos, edges, bestId, bestD2, worstIdx, worstD2);
-                }
+                uint ne = edgeAdj8[gBase + k];
+                if (ne == INVALID_ID) break;
+                uint4 seeds = ((device const uint4*)eeCandIn)[ne];
+                if (seeds.x == INVALID_ID) continue;
+                uint secondary = seeds[secondarySlot];
+                if (secondary == INVALID_ID) secondary = seeds.y;
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, seeds.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, pos, edges, bestId, bestD2, worstIdx, worstD2);
             }
 
             // 3) VT-Face-Derived EE: test the 3 edges of each unique face in vtCandOut[u0] U vtCandOut[u1].
@@ -712,8 +718,9 @@ kernel void st_prop_ee(
             if (bestE0 != INVALID_ID) {
                 uint sBase = bestE0 * 8u;
                 for (uint k = 0u; k < 4u; k++) {
-                    uint ne = edgeAdj8[sBase + k];
-                    if (ne == INVALID_ID) break;
+                    uint slot = (k + u.edgeProbePhase) & 7u;
+                    uint ne = edgeAdj8[sBase + slot];
+                    if (ne == INVALID_ID) continue;
                     if (ne < e) {
                         atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
                     } else {
