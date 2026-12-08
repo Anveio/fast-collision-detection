@@ -21,6 +21,9 @@ __device__ __forceinline__ __half2 roundUpHalf2(float a, float b) {
 }
 
 __device__ __forceinline__ float bvhTriDistSq(float3 a, float3 b, float3 c, float3 p) {
+    float collapsedD2;
+    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
+
     const float3 ab = f3_sub(b, a);
     const float3 ac = f3_sub(c, a);
     const float3 ap = f3_sub(p, a);
@@ -60,6 +63,9 @@ __device__ __forceinline__ float bvhTriDistSq(float3 a, float3 b, float3 c, floa
 }
 
 __device__ __forceinline__ float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
+    float collapsedD2;
+    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
+
     const float3 ap = f3_sub(p, a);
     const float3 ab = f3_sub(b, a);
     const float3 ac = f3_sub(c, a);

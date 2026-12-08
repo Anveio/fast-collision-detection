@@ -10,6 +10,9 @@ __device__ __forceinline__ uint32_t hashCell3(int32_t cx, int32_t cy, int32_t cz
 }
 
 __device__ __forceinline__ float triangleDistSq(float3 a, float3 b, float3 c, float3 p) {
+    float collapsedD2;
+    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
+
     const float3 ab = f3_sub(b, a);
     const float3 ac = f3_sub(c, a);
     const float3 ap = f3_sub(p, a);

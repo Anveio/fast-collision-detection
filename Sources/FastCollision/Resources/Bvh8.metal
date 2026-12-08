@@ -52,7 +52,24 @@ inline float bvhPointBoxDistSq(float3 p, float3 lo, float3 hi) {
     return dot(gap, gap);
 }
 
+// Coincident corners reduce a face to one segment (or a point).
+inline bool collapsedTriDistSq(float3 a, float3 b, float3 c, float3 p, thread float& distSq) {
+    bool abCollapsed = all(a == b);
+    if (!abCollapsed && !all(a == c) && !all(b == c)) return false;
+
+    float3 edge = abCollapsed ? c - a : b - a;
+    float3 ap = p - a;
+    float lenSq = dot(edge, edge);
+    float t = lenSq > 0.0f ? saturate(dot(ap, edge) / lenSq) : 0.0f;
+    float3 diff = ap - t * edge;
+    distSq = dot(diff, diff);
+    return true;
+}
+
 inline float bvhTriDistSq(float3 a, float3 b, float3 c, float3 p) {
+    float collapsedD2;
+    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
+
     float3 ab = b - a, ac = c - a, ap = p - a;
     float d1 = dot(ab, ap), d2 = dot(ac, ap);
     if (d1 <= 0.0f && d2 <= 0.0f) return length_squared(p - a);
@@ -679,6 +696,9 @@ inline half4 bvh4RoundUpHalf4(float4 v) {
 }
 
 inline float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
+    float collapsedD2;
+    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
+
     float3 ap = p - a;
     float3 ab = b - a, ac = c - a;
     float3 n = cross(ab, ac);
