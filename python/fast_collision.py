@@ -1,8 +1,10 @@
-"""Python + NumPy bindings for FastCollision (st-knn & bvh8 on Apple Metal)."""
+"""Python + NumPy bindings for FastCollision (st-knn & bvh8 on Apple Metal and NVIDIA CUDA)."""
 
 from __future__ import annotations
 import ctypes
+import os
 from pathlib import Path
+import sys
 from typing import Literal, Optional, Tuple
 import numpy as np
 
@@ -36,27 +38,51 @@ BACKEND_MAP = {
 
 def _find_library() -> Path:
     root = Path(__file__).resolve().parent.parent
-    candidates = [
-        root / ".build" / "release" / "libFastCollisionC.dylib",
-        root / ".build" / "arm64-apple-macosx" / "release" / "libFastCollisionC.dylib",
-        root / ".build" / "debug" / "libFastCollisionC.dylib",
-        root / "libFastCollisionC.dylib",
-    ]
+    if sys.platform == "darwin":
+        candidates = [
+            root / ".build" / "release" / "libFastCollisionC.dylib",
+            root / ".build" / "arm64-apple-macosx" / "release" / "libFastCollisionC.dylib",
+            root / ".build" / "debug" / "libFastCollisionC.dylib",
+            root / "libFastCollisionC.dylib",
+        ]
+        hint = "bash scripts/build.sh"
+    elif sys.platform == "win32":
+        candidates = [
+            root / ".build" / "cuda" / "FastCollisionCUDA.dll",
+            root / ".build" / "cuda" / "Release" / "FastCollisionCUDA.dll",
+            root / "FastCollisionCUDA.dll",
+        ]
+        hint = "powershell -File scripts/build_cuda.ps1"
+    else:
+        candidates = [
+            root / ".build" / "cuda" / "libFastCollisionCUDA.so",
+            root / "libFastCollisionCUDA.so",
+        ]
+        hint = "bash scripts/build_cuda.sh"
     for p in candidates:
         if p.exists():
             return p
     raise FileNotFoundError(
-        f"libFastCollisionC.dylib not found. Run `bash scripts/build.sh` in {root}."
+        f"FastCollision shared library not found. Run `{hint}` in {root}."
     )
 
 
 _LIB: Optional[ctypes.CDLL] = None
+_DLL_DIRS: list = []
 
 
 def _get_lib() -> ctypes.CDLL:
     global _LIB
     if _LIB is None:
-        lib = ctypes.CDLL(str(_find_library()))
+        lib_path = _find_library()
+        if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+            _DLL_DIRS.append(os.add_dll_directory(str(lib_path.parent)))
+            cuda_path = os.environ.get("CUDA_PATH")
+            if cuda_path:
+                cuda_bin = Path(cuda_path) / "bin"
+                if cuda_bin.is_dir():
+                    _DLL_DIRS.append(os.add_dll_directory(str(cuda_bin)))
+        lib = ctypes.CDLL(str(lib_path))
         lib.fcd_default_config.argtypes = [ctypes.c_int32, ctypes.c_float, ctypes.POINTER(FcdConfig)]
         lib.fcd_default_config.restype = None
 
@@ -138,8 +164,9 @@ class CollisionDetector:
             raise RuntimeError("Failed to initialize FastCollision GPU detector.")
         self._handle = handle
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
-        self.max_vt_pairs = max_vt_pairs if max_vt_pairs > 0 else max(64, self.vertex_count * 4)
-        self.max_ee_pairs = max_ee_pairs if max_ee_pairs > 0 else max(64, self.edge_count * 4)
+        pairs_per_query = min(16, max(4, 4 * max(1, int(bvh_stride)))) if b_id == 1 else 4
+        self.max_vt_pairs = max_vt_pairs if max_vt_pairs > 0 else max(64, self.vertex_count * pairs_per_query)
+        self.max_ee_pairs = max_ee_pairs if max_ee_pairs > 0 else max(64, self.edge_count * pairs_per_query)
 
         self._vt_v = np.empty(self.max_vt_pairs, dtype=np.uint32)
         self._vt_f = np.empty(self.max_vt_pairs, dtype=np.uint32)

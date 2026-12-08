@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+OUT_DIR=".build/cuda"
+mkdir -p "$OUT_DIR"
+
+# Detect local GPU architecture if FCD_CUDA_ARCH is not provided (e.g. FCD_CUDA_ARCH=sm_89)
+ARCH_FLAG=""
+if [ -n "${FCD_CUDA_ARCH:-}" ]; then
+    ARCH_FLAG="-arch=${FCD_CUDA_ARCH}"
+elif command -v nvidia-smi >/dev/null 2>&1; then
+    CC="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1 | tr -d '.[:space:]')"
+    if [ -n "$CC" ]; then
+        ARCH_FLAG="-arch=sm_${CC}"
+    fi
+fi
+if [ -z "$ARCH_FLAG" ]; then
+    ARCH_FLAG="-arch=native"
+fi
+
+echo "Building CUDA backend (${ARCH_FLAG}) -> ${OUT_DIR} ..."
+
+nvcc -std=c++17 -O3 --use_fast_math ${ARCH_FLAG} \
+    --cudart shared -Xcompiler -fPIC \
+    -Iinclude -Icuda/include -Icuda/src \
+    -shared \
+    cuda/src/collision_mesh.cpp \
+    cuda/src/st_knn.cu \
+    cuda/src/bvh8.cu \
+    cuda/src/fast_collision_engine.cu \
+    -o "${OUT_DIR}/libFastCollisionCUDA.so"
+
+nvcc -std=c++17 -O3 --cudart shared -Wno-deprecated-gpu-targets \
+    -Iinclude -Icuda/include -Icuda/src -Icuda/bench \
+    cuda/bench/main.cpp cuda/src/collision_mesh.cpp \
+    -L"${OUT_DIR}" -Xlinker -rpath,'$ORIGIN' -lFastCollisionCUDA \
+    -o "${OUT_DIR}/fcd-bench-cuda"
+
+echo "Built:"
+echo "  ${OUT_DIR}/libFastCollisionCUDA.so"
+echo "  ${OUT_DIR}/fcd-bench-cuda"
