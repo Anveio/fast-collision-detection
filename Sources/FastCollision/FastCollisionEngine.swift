@@ -209,6 +209,7 @@ public final class FastCollisionEngine {
     private struct Bvh8Buffers {
         let faceVerts: MTLBuffer
         let edgeVerts: MTLBuffer
+        let edgeChildMaxIDs: MTLBuffer
         let vertOrder: MTLBuffer
         let faceNodes: MTLBuffer
         let edgeNodes: MTLBuffer
@@ -269,14 +270,33 @@ public final class FastCollisionEngine {
 
             self.faceVerts    = FastCollisionEngine.makeBuf(device, faceVerts)
             self.edgeVerts    = FastCollisionEngine.makeBuf(device, edgeVerts)
+            // Each internal node has eight children. A child's maximum original
+            // edge ID tells the query whether it can own a pair in that subtree.
+            var children = edgeOrder
+            var childMaxIDs = [UInt32]()
+            childMaxIDs.reserveCapacity(8 * Int(edgeCounts.dropFirst().reduce(0, +)))
+            for level in 1..<edgeLevels {
+                var maxima = [UInt32](repeating: 0, count: Int(edgeCounts[level - 1]))
+                for (slot, edgeID) in children.enumerated() {
+                    maxima[slot / 8] = max(maxima[slot / 8], edgeID)
+                }
+                childMaxIDs.append(contentsOf: maxima)
+                childMaxIDs.append(contentsOf: repeatElement(0, count: 8 * Int(edgeCounts[level]) - maxima.count))
+                children = maxima
+            }
+            edgeChildMaxIDs = FastCollisionEngine.makeBuf(device, childMaxIDs)
             self.vertOrder    = FastCollisionEngine.makeBuf(device, vertOrder)
             // Each node stores 96 bytes of FP16 child bounds. Internal nodes also have
             // 192 bytes of FP32 child bounds in a contiguous array after the compact tree.
-            func nodeBuffer(_ total: Int, leafCount: UInt32) -> MTLBuffer {
-                FastCollisionEngine.makeZeroBuf(device, total * 96 + (total - Int(leafCount)) * 192)
+            func nodeBuffer(_ total: Int, leafCount: UInt32, storeRelativeBounds: Bool = false) -> MTLBuffer {
+                let compactBytes = total * 96
+                let wideBytes = (total - Int(leafCount)) * 192
+                // Edge queries can select the relative compact tree after the 16-byte frame origin.
+                let relativeBytes = storeRelativeBounds ? 16 + compactBytes : 0
+                return FastCollisionEngine.makeZeroBuf(device, compactBytes + wideBytes + relativeBytes)
             }
             faceNodes    = nodeBuffer(Int(faceCounts.reduce(0, +)), leafCount: faceCounts[0])
-            edgeNodes    = nodeBuffer(Int(edgeCounts.reduce(0, +)), leafCount: edgeCounts[0])
+            edgeNodes    = nodeBuffer(Int(edgeCounts.reduce(0, +)), leafCount: edgeCounts[0], storeRelativeBounds: true)
             pos4A        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
             pos4B        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
             predPos4     = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
@@ -570,6 +590,7 @@ public final class FastCollisionEngine {
             enc.setBuffer(eePair0, offset: 0, index: 12)
             enc.setBuffer(eePair1, offset: 0, index: 13)
             enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
+            enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
             enc.dispatchThreadgroups(MTLSize(width: Int(vtTgCount) + eeTgCount, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
 
@@ -645,6 +666,7 @@ public final class FastCollisionEngine {
                 enc.setBuffer(eePair0, offset: 0, index: 12)
                 enc.setBuffer(eePair1, offset: 0, index: 13)
                 enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
+                enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
                 enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
                                          threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
             }
