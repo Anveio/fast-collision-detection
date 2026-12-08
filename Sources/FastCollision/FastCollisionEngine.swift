@@ -288,11 +288,15 @@ public final class FastCollisionEngine {
             self.vertOrder    = FastCollisionEngine.makeBuf(device, vertOrder)
             // Each node stores 96 bytes of FP16 child bounds. Internal nodes also have
             // 192 bytes of FP32 child bounds in a contiguous array after the compact tree.
-            func nodeBuffer(_ total: Int, leafCount: UInt32) -> MTLBuffer {
-                FastCollisionEngine.makeZeroBuf(device, total * 96 + (total - Int(leafCount)) * 192)
+            func nodeBuffer(_ total: Int, leafCount: UInt32, storeRelativeBounds: Bool = false) -> MTLBuffer {
+                let compactBytes = total * 96
+                let wideBytes = (total - Int(leafCount)) * 192
+                // Edge queries can select the relative compact tree after the 16-byte frame origin.
+                let relativeBytes = storeRelativeBounds ? 16 + compactBytes : 0
+                return FastCollisionEngine.makeZeroBuf(device, compactBytes + wideBytes + relativeBytes)
             }
             faceNodes    = nodeBuffer(Int(faceCounts.reduce(0, +)), leafCount: faceCounts[0])
-            edgeNodes    = nodeBuffer(Int(edgeCounts.reduce(0, +)), leafCount: edgeCounts[0])
+            edgeNodes    = nodeBuffer(Int(edgeCounts.reduce(0, +)), leafCount: edgeCounts[0], storeRelativeBounds: true)
             pos4A        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
             pos4B        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
             predPos4     = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)

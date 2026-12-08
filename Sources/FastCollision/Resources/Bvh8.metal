@@ -835,9 +835,24 @@ inline uint bvh8NodeCount(constant Bvh8Params& u) {
     return u.levelOffset[root] + u.levelCount[root];
 }
 
+inline void bvh8StoreCompact(device Bvh8Node& dst, thread const Bvh8WideChildren& children, float3 origin) {
+    dst.minX0 = bvh4RoundDownHalf4(children.minX0 - origin.x);
+    dst.minX1 = bvh4RoundDownHalf4(children.minX1 - origin.x);
+    dst.minY0 = bvh4RoundDownHalf4(children.minY0 - origin.y);
+    dst.minY1 = bvh4RoundDownHalf4(children.minY1 - origin.y);
+    dst.minZ0 = bvh4RoundDownHalf4(children.minZ0 - origin.z);
+    dst.minZ1 = bvh4RoundDownHalf4(children.minZ1 - origin.z);
+    dst.maxX0 = bvh4RoundUpHalf4(children.maxX0 - origin.x);
+    dst.maxX1 = bvh4RoundUpHalf4(children.maxX1 - origin.x);
+    dst.maxY0 = bvh4RoundUpHalf4(children.maxY0 - origin.y);
+    dst.maxY1 = bvh4RoundUpHalf4(children.maxY1 - origin.y);
+    dst.maxZ0 = bvh4RoundUpHalf4(children.maxZ0 - origin.z);
+    dst.maxZ1 = bvh4RoundUpHalf4(children.maxZ1 - origin.z);
+}
+
 inline void bvh8PackNodeP(device Bvh8Node& dst, device Bvh8WideChildren* wide,
                           threadgroup const packed_float3* lo, threadgroup const packed_float3* hi,
-                          uint base, thread float3& outLo, thread float3& outHi) {
+                          uint base, thread float3& outLo, thread float3& outHi, float3 origin = float3(0.0f), device Bvh8Node* local = nullptr) {
     float3 lo0 = float3(lo[base + 0u]), hi0 = float3(hi[base + 0u]);
     float3 lo1 = float3(lo[base + 1u]), hi1 = float3(hi[base + 1u]);
     float3 lo2 = float3(lo[base + 2u]), hi2 = float3(hi[base + 2u]);
@@ -860,24 +875,20 @@ inline void bvh8PackNodeP(device Bvh8Node& dst, device Bvh8WideChildren* wide,
     children.maxZ0 = float4(hi0.z, hi1.z, hi2.z, hi3.z);
     children.maxZ1 = float4(hi4.z, hi5.z, hi6.z, hi7.z);
     if (wide) *wide = children;
-    dst.minX0 = bvh4RoundDownHalf4(children.minX0);
-    dst.minX1 = bvh4RoundDownHalf4(children.minX1);
-    dst.minY0 = bvh4RoundDownHalf4(children.minY0);
-    dst.minY1 = bvh4RoundDownHalf4(children.minY1);
-    dst.minZ0 = bvh4RoundDownHalf4(children.minZ0);
-    dst.minZ1 = bvh4RoundDownHalf4(children.minZ1);
-    dst.maxX0 = bvh4RoundUpHalf4(children.maxX0);
-    dst.maxX1 = bvh4RoundUpHalf4(children.maxX1);
-    dst.maxY0 = bvh4RoundUpHalf4(children.maxY0);
-    dst.maxY1 = bvh4RoundUpHalf4(children.maxY1);
-    dst.maxZ0 = bvh4RoundUpHalf4(children.maxZ0);
-    dst.maxZ1 = bvh4RoundUpHalf4(children.maxZ1);
+    bvh8StoreCompact(dst, children, float3(0.0f));
+    if (local) bvh8StoreCompact(*local, children, origin);
     float3 aLo = min(min(lo0, lo1), min(lo2, lo3));
     float3 bLo = min(min(lo4, lo5), min(lo6, lo7));
     float3 aHi = max(max(hi0, hi1), max(hi2, hi3));
     float3 bHi = max(max(hi4, hi5), max(hi6, hi7));
     outLo = min(aLo, bLo);
     outHi = max(aHi, bHi);
+}
+
+// The extra edge data starts after the ordinary compact and wide trees.
+inline size_t bvh8EdgeFrameSlot(constant Bvh8Params& u) {
+    size_t total = bvh8NodeCount(u);
+    return (total * sizeof(Bvh8Node) + (total - u.levelCount[0]) * sizeof(Bvh8WideChildren)) / sizeof(float4);
 }
 
 // 512 threads/tg: builds L0 (64 nodes) + L1 (8 nodes) + L2 (1 node) + packs pos4 in 1 single dispatch!
@@ -949,6 +960,11 @@ kernel void bvh8_refit_both_bottom(
     device Bvh8WideChildren* wide = reinterpret_cast<device Bvh8WideChildren*>(nodes + bvh8NodeCount(u));
     device BvhBounds* scratchOut = isFace ? faceScratchOut : edgeScratchOut;
 
+    device float4* edgeFrame = reinterpret_cast<device float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+    float3 reference = isFace ? float3(0.0f) : bvhReadV3(pos, 0u);
+    float3 origin = any(abs(reference) * 0x1p-10f >= u.queryRadius) ? rint(reference) : float3(0.0f);
+    if (!isFace && localTg == 0u && lid == 0u) edgeFrame[0] = float4(origin, 0.0f);
+    device Bvh8Node* localNodes = any(origin != 0.0f) ? reinterpret_cast<device Bvh8Node*>(edgeFrame + 1) : nullptr;
     uint idx = localTg * 512u + lid;
     float3 lo(100.0f), hi(-100.0f);
     if (idx < u.primCount) {
@@ -991,7 +1007,7 @@ kernel void bvh8_refit_both_bottom(
         float3 uLo(100.0f), uHi(-100.0f);
         if (n0 < u.levelCount[0]) {
             uint node = u.levelOffset[0] + n0;
-            bvh8PackNodeP(nodes[node], nullptr, sLo, sHi, lid * 8u, uLo, uHi);
+            bvh8PackNodeP(nodes[node], nullptr, sLo, sHi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
         }
         l0Lo[lid] = uLo;
         l0Hi[lid] = uHi;
@@ -1003,7 +1019,7 @@ kernel void bvh8_refit_both_bottom(
         float3 uLo(100.0f), uHi(-100.0f);
         if (n1 < u.levelCount[1]) {
             uint node = u.levelOffset[1] + n1;
-            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l0Lo, l0Hi, lid * 8u, uLo, uHi);
+            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l0Lo, l0Hi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
         }
         l1Lo[lid] = uLo;
         l1Hi[lid] = uHi;
@@ -1014,7 +1030,7 @@ kernel void bvh8_refit_both_bottom(
         if (localTg < u.levelCount[2]) {
             float3 rLo, rHi;
             uint node = u.levelOffset[2] + localTg;
-            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l1Lo, l1Hi, 0u, rLo, rHi);
+            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l1Lo, l1Hi, 0u, rLo, rHi, origin, localNodes ? localNodes + node : nullptr);
             scratchOut[localTg].lo = rLo;
             scratchOut[localTg].hi = rHi;
         }
@@ -1051,6 +1067,9 @@ kernel void bvh8_refit_both_upper(
     threadgroup packed_float3 l1Lo[8];
     threadgroup packed_float3 l1Hi[8];
 
+    device float4* edgeFrame = reinterpret_cast<device float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+    float3 origin = isFace ? float3(0.0f) : edgeFrame[0].xyz;
+    device Bvh8Node* localNodes = any(origin != 0.0f) ? reinterpret_cast<device Bvh8Node*>(edgeFrame + 1) : nullptr;
     uint idx = localTg * 512u + lid;
     float3 lo(100.0f), hi(-100.0f);
     if (idx < inCount) {
@@ -1068,7 +1087,7 @@ kernel void bvh8_refit_both_upper(
         float3 uLo(100.0f), uHi(-100.0f);
         if (n0 < u.levelCount[lvl0]) {
             uint node = u.levelOffset[lvl0] + n0;
-            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), sLo, sHi, lid * 8u, uLo, uHi);
+            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), sLo, sHi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
         }
         l0Lo[lid] = uLo;
         l0Hi[lid] = uHi;
@@ -1081,7 +1100,7 @@ kernel void bvh8_refit_both_upper(
         float3 uLo(100.0f), uHi(-100.0f);
         if (n1 < u.levelCount[lvl1]) {
             uint node = u.levelOffset[lvl1] + n1;
-            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l0Lo, l0Hi, lid * 8u, uLo, uHi);
+            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l0Lo, l0Hi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
         }
         l1Lo[lid] = uLo;
         l1Hi[lid] = uHi;
@@ -1093,7 +1112,7 @@ kernel void bvh8_refit_both_upper(
         if (localTg < u.levelCount[lvl2]) {
             float3 rLo, rHi;
             uint node = u.levelOffset[lvl2] + localTg;
-            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l1Lo, l1Hi, 0u, rLo, rHi);
+            bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l1Lo, l1Hi, 0u, rLo, rHi, origin, localNodes ? localNodes + node : nullptr);
             scratchOut[localTg].lo = rLo;
             scratchOut[localTg].hi = rHi;
         }
@@ -1155,7 +1174,28 @@ inline uint bvh8TakeFirstChild(thread uint& mask, uint original) {
     return first;
 }
 
-template<bool filterWide>
+inline uint bvh8CompactHits(thread const Bvh8Node& nd, half3 loH, half3 hiH, half r2H) {
+    half4 gx0 = max(max(nd.minX0 - hiH.x, loH.x - nd.maxX0), half4(0.0h));
+    half4 gy0 = max(max(nd.minY0 - hiH.y, loH.y - nd.maxY0), half4(0.0h));
+    half4 gz0 = max(max(nd.minZ0 - hiH.z, loH.z - nd.maxZ0), half4(0.0h));
+    half4 d20 = fma(gx0, gx0, fma(gy0, gy0, gz0 * gz0));
+
+    half4 gx1 = max(max(nd.minX1 - hiH.x, loH.x - nd.maxX1), half4(0.0h));
+    half4 gy1 = max(max(nd.minY1 - hiH.y, loH.y - nd.maxY1), half4(0.0h));
+    half4 gz1 = max(max(nd.minZ1 - hiH.z, loH.z - nd.maxZ1), half4(0.0h));
+    half4 d21 = fma(gx1, gx1, fma(gy1, gy1, gz1 * gz1));
+
+    return (uint(d20.x <= r2H)
+          | (uint(d20.y <= r2H) << 1u)
+          | (uint(d20.z <= r2H) << 2u)
+          | (uint(d20.w <= r2H) << 3u)
+          | (uint(d21.x <= r2H) << 4u)
+          | (uint(d21.y <= r2H) << 5u)
+          | (uint(d21.z <= r2H) << 6u)
+          | (uint(d21.w <= r2H) << 7u));
+}
+
+template<bool filterWide, bool localEdges = false>
 inline void bvh8QueryBoth(
     constant Bvh8Params& faceU,
     constant Bvh8Params& edgeU,
@@ -1175,7 +1215,7 @@ inline void bvh8QueryBoth(
     device const uint4* edgeChildMaxIDs,
     uint tgId,
     uint lid,
-    uint tgSize
+    uint tgSize, float3 origin = float3(0.0f)
 ) {
     constexpr uint TOP_K = BVH8_TOP_K;
     // An eight-level BVH8 can leave seven pending siblings at each internal level.
@@ -1186,7 +1226,7 @@ inline void bvh8QueryBoth(
     uint worstIdx = 0u;
     int sp = 0;
 
-    if (tgId < vtTgCount) {
+    if (!localEdges && tgId < vtTgCount) {
         uint tid = tgId * tgSize + lid;
         bool active = (tid < faceU.vertexCount);
         uint v = active ? vertOrder[tid] : 0u;
@@ -1321,8 +1361,10 @@ inline void bvh8QueryBoth(
         float3 d1 = p1 - p0;
         float aLen2 = dot(d1, d1);
         float invA = 1.0f / max(aLen2, 1.0e-12f);
-        half3 loH = bvh4RoundDownHalf3(min(p0, p1));
-        half3 hiH = bvh4RoundUpHalf3(max(p0, p1));
+        half3 worldLo = bvh4RoundDownHalf3(min(p0, p1));
+        half3 worldHi = bvh4RoundUpHalf3(max(p0, p1));
+        half3 loH = localEdges ? bvh4RoundDownHalf3(min(p0, p1) - origin) : worldLo;
+        half3 hiH = localEdges ? bvh4RoundUpHalf3(max(p0, p1) - origin) : worldHi;
         float r2 = edgeU.queryRadiusSq;
         half r2H = half(r2 * 1.005f + 1.0e-6f);
 
@@ -1335,29 +1377,18 @@ inline void bvh8QueryBoth(
         uint4 adj00 = vertAdj8[u0 * 2u], adj01 = vertAdj8[u0 * 2u + 1u];
         uint4 adj10 = vertAdj8[u1 * 2u], adj11 = vertAdj8[u1 * 2u + 1u];
 
+        device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+        device const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<device const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
         while (hasNode) {
-            Bvh8Node nd = edgeNodes[edgeU.levelOffset[curLvl] + curIdx];
-            half4 gx0 = max(max(nd.minX0 - hiH.x, loH.x - nd.maxX0), half4(0.0h));
-            half4 gy0 = max(max(nd.minY0 - hiH.y, loH.y - nd.maxY0), half4(0.0h));
-            half4 gz0 = max(max(nd.minZ0 - hiH.z, loH.z - nd.maxZ0), half4(0.0h));
-            half4 d20 = fma(gx0, gx0, fma(gy0, gy0, gz0 * gz0));
-
-            half4 gx1 = max(max(nd.minX1 - hiH.x, loH.x - nd.maxX1), half4(0.0h));
-            half4 gy1 = max(max(nd.minY1 - hiH.y, loH.y - nd.maxY1), half4(0.0h));
-            half4 gz1 = max(max(nd.minZ1 - hiH.z, loH.z - nd.maxZ1), half4(0.0h));
-            half4 d21 = fma(gx1, gx1, fma(gy1, gy1, gz1 * gz1));
-
-            uint mask = (uint(d20.x <= r2H)
-                      | (uint(d20.y <= r2H) << 1u)
-                      | (uint(d20.z <= r2H) << 2u)
-                      | (uint(d20.w <= r2H) << 3u)
-                      | (uint(d21.x <= r2H) << 4u)
-                      | (uint(d21.y <= r2H) << 5u)
-                      | (uint(d21.z <= r2H) << 6u)
-                      | (uint(d21.w <= r2H) << 7u));
+            uint idx = edgeU.levelOffset[curLvl] + curIdx;
+            Bvh8Node nd = queryNodes[idx];
+            uint mask = bvh8CompactHits(nd, loH, hiH, r2H);
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
+                if (localEdges && edgeU.primCount - pBase < 8u) {
+                    mask &= (1u << (edgeU.primCount - pBase)) - 1u;
+                }
                 if (firstCandidate > pBase) {
                     uint skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
@@ -1414,7 +1445,15 @@ inline void bvh8QueryBoth(
                     mask &= (0xFFu << skip);
                 }
                 uint original = mask;
-                if (filterWide) mask = bvh8FilterChildren(mask, wideQuery, edgeNodes, edgeU, curLvl, curIdx);
+                if (localEdges && mask != 0u) {
+                    // Preserve the original first child when the tighter mask removes siblings.
+                    Bvh8Node world = edgeNodes[idx];
+                    original = bvh8CompactHits(world, worldLo, worldHi, r2H);
+                    if (minChild > cBase) original &= 0xFFu << min(8u, minChild - cBase);
+                    mask &= original;
+                } else if (!localEdges && filterWide) {
+                    mask = bvh8FilterChildren(mask, wideQuery, edgeNodes, edgeU, curLvl, curIdx);
+                }
                 // All edges in an ineligible child would fail the leaf's ownership test.
                 uint internal = edgeU.levelOffset[curLvl] + curIdx - edgeU.levelCount[0];
                 uint4 m0 = edgeChildMaxIDs[internal * 2u];
@@ -1490,10 +1529,21 @@ kernel void bvh8_query_both(
     } else {
         uint tid = (tgId - vtTgCount) * tgSize + lid;
         uint4 edge = tid < edgeU.primCount ? edgeVertsOrdered[tid] : uint4(0u);
-        magnitude = max(abs(pos4[edge.x].xyz), abs(pos4[edge.y].xyz));
+        float3 p0 = pos4[edge.x].xyz, p1 = pos4[edge.y].xyz;
+        magnitude = max(abs(p0), abs(p1));
+        device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+        float3 origin = edgeFrame[0].xyz;
+        // Distant or disconnected components may be less precise in the local frame.
+        // Use it only if the whole group fits and its world bounds are representable.
+        float3 extent = max(abs(p0 - origin), abs(p1 - origin));
+        bool fits = all(extent * 0x1p-10f < edgeU.queryRadius) && all(magnitude + edgeU.queryRadius < 65504.0f);
+        if (any(origin != 0.0f) && simd_all(fits) && simd_any(any(magnitude * 0x1p-10f >= edgeU.queryRadius))) {
+            bvh8QueryBoth<true, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
+                                     faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1,
+                                     vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize, origin);
+            return;
+        }
     }
-    // Select once per SIMD-group. When an FP16 ULP approaches the radius,
-    // the packed bounds alone can admit whole subtrees of distant primitives.
     if (simd_any(any(magnitude * 0x1p-10f >= faceU.queryRadius))) {
         bvh8QueryBoth<true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize);

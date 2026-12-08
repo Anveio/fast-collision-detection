@@ -41,4 +41,33 @@ final class EdgePruningTests: XCTestCase {
         XCTAssertTrue(partners.contains([368, 369]))
         XCTAssertFalse(partners.contains([368, 385]))
     }
+
+    func testRelativeEdgeBoundsFollowTwoMovingPatches() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        // Binary fractions keep the same separations at every tested translation.
+        let patch: [Float] = [
+            0, 0, 0, 0.25, 0, 0, 0, 0.25, 0,
+            0.0625, -0.0625, 0.00390625, 0.0625, 0.1875, 0.00390625, 0.3125, 0.1875, 0.00390625
+        ]
+        func positions(_ a: Float, _ b: Float) -> [Float] {
+            patch.map { $0 + a } + patch.map { $0 + b }
+        }
+        let rest = positions(0, 2)
+        let mesh = CollisionMesh(restPositions: rest, faces: (0..<12).map(UInt32.init))
+        let config = CollisionConfig(backend: .bvh8, queryRadius: 0.015625, bvhStride: 1)
+        let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+        func pairs(_ a: [UInt32], _ b: [UInt32]) -> [UInt64] {
+            zip(a, b).map { (UInt64($0.0) << 32) | UInt64($0.1) }.sorted()
+        }
+        let reference = engine.detect(positions: rest)
+        let ee = pairs(reference.ee0, reference.ee1)
+        let vt = pairs(reference.vtV, reference.vtF)
+        XCTAssertFalse(ee.isEmpty)
+        XCTAssertFalse(vt.isEmpty)
+        for (a, b): (Float, Float) in [(64, 66), (256, -256), (-64, -62), (0, 2)] {
+            let actual = engine.detect(positions: positions(a, b))
+            XCTAssertEqual(pairs(actual.ee0, actual.ee1), ee)
+            XCTAssertEqual(pairs(actual.vtV, actual.vtF), vt)
+        }
+    }
 }
