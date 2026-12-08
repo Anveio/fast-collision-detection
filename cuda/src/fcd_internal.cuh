@@ -22,7 +22,7 @@ struct StCudaParams {
     uint32_t hashMask;
     uint32_t detectCount;
     float queryRadius;
-    float invHashCell;      // 1.0f / max(queryRadius * 1.72f, avgEdgeLen)
+    float invHashCell;      // 1.0f / max(queryRadius * 0.75f + avgEdgeLen * 0.65f, avgEdgeLen)
     uint32_t doHash;        // 1 = rebuild lossy direct-slot hash + sample, 0 = hash-free ST-Prop
 };
 

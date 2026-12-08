@@ -192,8 +192,7 @@ kernel void st_insert_hash(
 ) {
     float invC = u.invCellSize;
     if (gid < u.faceCount) {
-        uint f = gid + ((u.detectCount * 4099u) % u.faceCount);
-        if (f >= u.faceCount) f -= u.faceCount;
+        uint f = gid;
         uint fo = f * 3u;
         float3 a = readV3(pos, faces[fo]);
         float3 b = readV3(pos, faces[fo + 1u]);
@@ -204,6 +203,15 @@ kernel void st_insert_hash(
         uint slot = atomic_fetch_add_explicit(&faceHashCount[h], 1u, memory_order_relaxed);
         if (slot < HASH_SLOTS_VT) {
             faceHashSlots[h * 8u + slot] = f;
+        } else {
+            uint x = f ^ (u.detectCount * 2654435761u);
+            x ^= x >> 16u;
+            x *= 2246822519u;
+            x ^= x >> 13u;
+            uint r = x % (slot + 1u);
+            if (r < HASH_SLOTS_VT) {
+                faceHashSlots[h * 8u + r] = f;
+            }
         }
     }
 }

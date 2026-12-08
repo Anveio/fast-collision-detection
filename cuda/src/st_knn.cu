@@ -113,8 +113,7 @@ __global__ void st_insert_hash_kernel(
     const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
     if (gid >= u.faceCount) return;
 
-    uint32_t f = gid + ((u.detectCount * 4099u) % u.faceCount);
-    if (f >= u.faceCount) f -= u.faceCount;
+    const uint32_t f = gid;
     const uint32_t fo = f * 3u;
     const float3 a = readV3(pos, __ldg(faces + fo));
     const float3 b = readV3(pos, __ldg(faces + fo + 1u));
@@ -130,6 +129,15 @@ __global__ void st_insert_hash_kernel(
     const uint32_t slot = atomicAdd(faceHashCount + h, 1u);
     if (slot < HASH_SLOTS_VT) {
         faceHashSlots[h * 8u + slot] = f;
+    } else {
+        uint32_t x = f ^ (u.detectCount * 2654435761u);
+        x ^= x >> 16u;
+        x *= 2246822519u;
+        x ^= x >> 13u;
+        const uint32_t r = x % (slot + 1u);
+        if (r < HASH_SLOTS_VT) {
+            faceHashSlots[h * 8u + r] = f;
+        }
     }
 }
 
