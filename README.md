@@ -21,18 +21,35 @@ bash scripts/score.sh
 
 Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift`) across **9 dynamic over-time trajectories (Suite v2)** (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`), reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
 
-### Current Baseline Scoreboard — Suite v2 (`Apple M5`, 9 scenes — see [LEADERBOARD.md](LEADERBOARD.md))
+### Current Scoreboard — Suite v2 (9 scenes — see [LEADERBOARD.md](LEADERBOARD.md))
 
-| Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
-|---|---:|---:|---:|---:|---:|---:|---|
-| `bvh8 (exact, s=1)` | **6.006 ms** | 98.4% | 91.7% | 97.5% | 86.1% | 0.29x | PASS |
-| `bvh8 (amort, s=2)` | **3.709 ms** | 95.5% | 90.1% | 94.4% | 87.5% | 0.49x | PASS |
-| `st-knn (hash s=2)` | **2.013 ms** | 91.6% | 91.2% | 90.0% | 86.4% | 0.29x | PASS |
-| `st-knn (hash s=1)` | **2.464 ms** | 95.8% | 94.3% | 94.1% | 89.3% | 0.30x | PASS |
+**Active Hillclimb Targets** (`st-knn` & `bvh8`) vs. **Reference Baselines** (`grid-hash`, `Newton/Warp`, etc.):
 
-*Obvious open challenges right now (Suite v2):*
-- **ST-kNN hackers:** `st-knn (s=2)` is **~3× faster** than exact `bvh8` (`2.013 ms` vs `6.006 ms`), and `st-knn (s=1)` beats exact `bvh8` on EE (`94.3%` vs `91.7%`), **but** `32K Single-Layer Fold` VT drops to `69.6%` (`s=2`) / `79.5%` (`s=1`) and `8K Fast Flick` drops to `75.0%` on `s=2` — fix high-density fold bucket overflow & fast-motion tracking while staying under `2.0 ms`!
-- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under `3.5 ms`, or improve `bvh8 (amort, s=2)` on `8K Fast Flick` (`75.0%`) & `32K Shear` (`84.7%/75.6%`) via velocity-expanded bounds!
+#### Apple M5 (Metal, `bash scripts/score.sh`)
+| Category | Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Hillclimb | `bvh8 (exact, s=1)` | **6.965 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (amort, s=2)` | **4.819 ms** | 100.0% | 97.8% | 98.8% | 97.5% | 0.53x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **2.162 ms** | 99.5% | 99.2% | 99.1% | 97.7% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **2.537 ms** | 99.7% | 99.3% | 99.5% | 97.9% | 0.31x | PASS |
+| Reference | `grid-hash (exact)` | **20.016 ms** | 99.8% | 99.1% | 99.9% | 99.2% | 0.31x | PASS |
+| Reference | `Metal Hardware RT` (`baselines/metal_rt/`) | **42.280 ms** | exact | exact | — | — | — | REF |
+
+#### NVIDIA Tesla T4 (CUDA, `bash scripts/score_cuda.sh --device-only`)
+| Category | Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Hillclimb | `bvh8 (exact, s=1)` | **6.801 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (amort, s=2)` | **6.551 ms** | 100.0% | 97.8% | 98.8% | 97.5% | 0.53x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **2.480 ms** | 99.6% | 99.2% | 99.2% | 97.8% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **3.005 ms** | 99.8% | 99.3% | 99.5% | 98.0% | 0.31x | PASS |
+| Reference | `grid-hash (exact)` | **16.019 ms** | 99.8% | 99.0% | 99.9% | 99.2% | 0.31x | PASS |
+| Reference | `Newton / Warp` (`python/bench_newton_cuda.py`) | **41.843 ms** | exhaustive | exhaustive | — | — | — | REF |
+
+> **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the two active hillclimb targets (**`st-knn`** and **`bvh8`**). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
+
+*Open challenges right now (Suite v2):*
+- **ST-kNN hackers:** `st-knn (s=2)` already hits **99.5% VT / 99.2% EE** at **`2.16 ms`** on M5 (**3.2× faster** than exact `bvh8`, **9.3× faster** than `grid-hash`) — push it under **`1.5 ms`** on M5 without losing recall, or lift `32K Single-Layer Fold` (`96.1% VT`) & `8K Tight Twist` (`96.4% EE`) above `99%`!
+- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under **`3.5 ms`** on M5 and **`4.5 ms`** on T4 while preserving `100.0%` recall!
 
 ---
 

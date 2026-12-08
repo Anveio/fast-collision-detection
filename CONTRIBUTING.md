@@ -25,6 +25,7 @@ Paste the Markdown output of `bash scripts/score.sh` (before & after on your mac
 - **Bug fix or cleaner algorithm:** Fixing edge-case missed contacts, false positives, numerical issues, or adding a clean new GPU backend / CUDA / WebGPU port.
 
 ## Rules of the Road
+- **Focus PRs on the two active hillclimb targets (`st-knn` and `bvh8`):** Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners in `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons — please do not submit micro-optimization PRs for reference baselines.
 - **Do not edit `Sources/fcd-bench/Oracle.swift` or `cuda/bench/oracle.hpp`** unless fixing a documented oracle bug (in a separate bugfix PR).
 - **Keep Metal and CUDA in parity:** Algorithmic changes to `st-knn` or `bvh8` should update both backends (`Sources/FastCollision/Resources/*.metal` and `cuda/src/*.cu`) in the same PR so the two backends stay 1:1.
 - **Keep algorithms general:** No scene-specific heuristics or hardcoded mesh dimensions.
