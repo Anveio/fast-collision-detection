@@ -311,9 +311,18 @@ public final class FastCollisionEngine {
         }
         let edgeOrder = CollisionMesh.buildBvh8Order(centroids: edgeCentroids, compIds: edgeComps, numLevels: Int(eBvh8.numLevels))
         var edgeVerts = [SIMD4<UInt32>](repeating: .zero, count: e)
+        var slotForEdge = [Int](repeating: 0, count: e)
         for k in 0..<e {
             let eid = Int(edgeOrder[k])
+            slotForEdge[eid] = k
             edgeVerts[k] = SIMD4<UInt32>(mesh.edges[eid*2], mesh.edges[eid*2+1], UInt32(eid), 0)
+        }
+        // The fourth lane stores the earliest BVH slot with a higher mesh edge ID.
+        // Every slot before it can be skipped during this edge's canonical Top-K query.
+        var firstCandidate = UInt32(e)
+        for slot in slotForEdge.reversed() {
+            edgeVerts[slot].w = firstCandidate
+            firstCandidate = min(firstCandidate, UInt32(slot))
         }
         let vOrderLevels = max(1, Int(ceil(log(Double(max(1, (v + 7) / 8))) / log(8.0))) + 1)
         let vertOrder = CollisionMesh.buildBvh8Order(centroids: vertCentroids, compIds: mesh.compIds, numLevels: vOrderLevels)

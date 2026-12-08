@@ -1015,7 +1015,8 @@ kernel void bvh8_query_both(
     uint tgSize [[threads_per_threadgroup]]
 ) {
     constexpr uint TOP_K = BVH8_TOP_K;
-    uint stack[32];
+    // An eight-level BVH8 can leave seven pending siblings at each internal level.
+    uint stack[7 * (8 - 1)];
     uint topId[TOP_K];
     float topD2[TOP_K];
     uint topCnt = 0u;
@@ -1149,6 +1150,7 @@ kernel void bvh8_query_both(
         uint u0 = ev.x, u1 = ev.y, origE = ev.z;
         float3 p0 = active ? pos4[u0].xyz : float3(0.0f);
         float3 p1 = active ? pos4[u1].xyz : float3(0.0f);
+        uint firstCandidate = ev.w;
         float3 d1 = p1 - p0;
         float aLen2 = dot(d1, d1);
         float invA = 1.0f / max(aLen2, 1.0e-12f);
@@ -1184,8 +1186,8 @@ kernel void bvh8_query_both(
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
-                if (qIdx >= pBase) {
-                    uint skip = min(8u, qIdx - pBase + 1u);
+                if (firstCandidate > pBase) {
+                    uint skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
                 }
                 if (mask != 0u) {
@@ -1196,6 +1198,8 @@ kernel void bvh8_query_both(
                         uint c = ctz(mask);
                         mask &= (mask - 1u);
                         uint4 ov = edgeVertsOrdered[pBase + c];
+                        // Rank contacts for the lower mesh edge ID, independent of BVH order.
+                        if (ov.z <= origE) continue;
                         uint v0 = ov.x, v1 = ov.y;
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                         if (!adjLoaded) {
@@ -1236,7 +1240,7 @@ kernel void bvh8_query_both(
                 }
             } else {
                 uint cBase = curIdx << 3u;
-                uint minChild = (qIdx + 1u) >> (3u * curLvl);
+                uint minChild = firstCandidate >> (3u * curLvl);
                 if (minChild > cBase) {
                     uint skip = min(8u, minChild - cBase);
                     mask &= (0xFFu << skip);
