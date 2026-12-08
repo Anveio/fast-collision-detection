@@ -109,6 +109,7 @@ public final class FastCollisionEngine {
     private let bufVertGraph8: MTLBuffer
     private let bufVertAdj8: MTLBuffer
     private let bufFaceAdj4: MTLBuffer
+    private let bufFaceEdges: MTLBuffer
     private let bufEdgeAdj8: MTLBuffer
 
     // ST-kNN state buffers
@@ -211,6 +212,7 @@ public final class FastCollisionEngine {
         bufVertGraph8 = Self.makeBuf(device, mesh.vertGraph8)
         bufVertAdj8   = Self.makeBuf(device, mesh.vertAdj8)
         bufFaceAdj4   = Self.makeBuf(device, mesh.faceAdj4)
+        bufFaceEdges  = Self.makeBuf(device, mesh.faceEdges)
         bufEdgeAdj8   = Self.makeBuf(device, mesh.edgeAdj8)
 
         // ST-kNN buffers
@@ -486,7 +488,7 @@ public final class FastCollisionEngine {
             enc.setBuffer(bufEdgeHashCount, offset: 0, index: 6)
             enc.setBuffer(bufEdgeHashSlots, offset: 0, index: 7)
             enc.setBuffer(bufStEdgeData, offset: 0, index: 8)
-            enc.dispatchThreadgroups(MTLSize(width: (max(f, e) + 255) / 256, height: 1, depth: 1),
+            enc.dispatchThreadgroups(MTLSize(width: (f + 255) / 256, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
         }
@@ -507,14 +509,15 @@ public final class FastCollisionEngine {
         enc.setBuffer(bufRestPos, offset: 0, index: 12)
         enc.dispatchThreadgroups(MTLSize(width: (v + 127) / 128, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        enc.memoryBarrier(scope: .buffers)
 
         enc.setComputePipelineState(psoStEe)
         enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
         enc.setBuffer(bufPos, offset: 0, index: 1)
         enc.setBuffer(bufEdges, offset: 0, index: 2)
         enc.setBuffer(bufEdgeAdj8, offset: 0, index: 3)
-        enc.setBuffer(bufEdgeHashCount, offset: 0, index: 4)
-        enc.setBuffer(bufEdgeHashSlots, offset: 0, index: 5)
+        enc.setBuffer(vtOut, offset: 0, index: 4)
+        enc.setBuffer(bufFaceEdges, offset: 0, index: 5)
         enc.setBuffer(eeIn, offset: 0, index: 6)
         enc.setBuffer(eeOut, offset: 0, index: 7)
         enc.setBuffer(counters, offset: 0, index: 8)

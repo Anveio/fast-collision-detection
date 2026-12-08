@@ -5,7 +5,7 @@ constant uint INVALID_ID = 0xffffffffu;
 constant uint CAND_STRIDE = 4u;
 constant uint CAND_K = 4u;
 constant uint HASH_SLOTS_VT = 8u;
-constant uint HASH_SLOTS_EE = 5u;
+constant uint HASH_SLOTS_EE = 8u;
 constant float LOCAL_CREASE_R2 = 0.0024f * 0.0024f;
 
 struct StMetalParams {
@@ -158,12 +158,10 @@ kernel void st_clear_hash(
     uint idx = gid * 4u;
     if (idx + 3u < u.hashBuckets) {
         *(device uint4*)(faceHashCount + idx) = uint4(0u);
-        *(device uint4*)(edgeHashCount + idx) = uint4(0u);
     } else {
         for (uint k = 0u; k < 4u; k++) {
             if (idx + k < u.hashBuckets) {
                 faceHashCount[idx + k] = 0u;
-                edgeHashCount[idx + k] = 0u;
             }
         }
     }
@@ -196,24 +194,6 @@ kernel void st_insert_hash(
         uint slot = atomic_fetch_add_explicit(&faceHashCount[h], 1u, memory_order_relaxed);
         if (slot < HASH_SLOTS_VT) {
             faceHashSlots[h * 8u + slot] = f;
-        }
-    }
-
-    if (gid < u.edgeCount) {
-        uint e = gid + ((u.detectCount * 7919u) % u.edgeCount);
-        if (e >= u.edgeCount) e -= u.edgeCount;
-        uint eo = e * 2u;
-        uint u0 = edges[eo];
-        uint u1 = edges[eo + 1u];
-        float3 p0 = readV3(pos, u0);
-        float3 p1 = readV3(pos, u1);
-        edgeData[e] = EdgeData{ float4(p0, as_type<float>(u0)), float4(p1 - p0, as_type<float>(u1)) };
-        float3 mid = 0.5f * (p0 + p1);
-        int3 cell = int3(floor(mid * invC));
-        uint h = hashCell3(cell, u.hashMask);
-        uint slot = atomic_fetch_add_explicit(&edgeHashCount[h], 1u, memory_order_relaxed);
-        if (slot < HASH_SLOTS_EE) {
-            edgeHashSlots[h * 8u + slot] = e;
         }
     }
 }
@@ -448,14 +428,14 @@ inline void evalEdgeCand(
     }
 }
 
-// ---------- Kernel 4: Spatio-Temporal Graph-JFA + Lossy Rotating Sampler EE Propagation ----------
+// ---------- Kernel 4: VT-Face-Derived + Spatio-Temporal Graph-JFA EE Propagation (Zero Edge Hash!) ----------
 kernel void st_prop_ee(
     constant StMetalParams& u [[buffer(0)]],
     device const float* pos [[buffer(1)]],
     device const uint* edges [[buffer(2)]],
     device const uint* edgeAdj8 [[buffer(3)]],
-    device const uint* edgeHashCount [[buffer(4)]],
-    device const uint* edgeHashSlots [[buffer(5)]],
+    device const uint* vtCandOut [[buffer(4)]],
+    device const uint* faceEdges [[buffer(5)]],
     device const uint* eeCandIn [[buffer(6)]],
     device uint* eeCandOut [[buffer(7)]],
     device atomic_uint* pairCounts [[buffer(8)]],
@@ -470,42 +450,35 @@ kernel void st_prop_ee(
     uint emitCnt = 0u;
 
     if (e < u.edgeCount) {
-        bool usePacked = (u.doHash != 0u);
+        uint eo = e * 2u;
+        uint u0 = edges[eo];
+        uint u1 = edges[eo + 1u];
+        uint4 vt0 = ((device const uint4*)vtCandOut)[u0];
+        uint4 vt1 = ((device const uint4*)vtCandOut)[u1];
         uint4 own = ((device const uint4*)eeCandIn)[e];
         uint gBase = e * 8u;
-        uint nbrC[4] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
-        bool hasSeed = (own.x != INVALID_ID);
-        for (uint k = 0u; k < 4u; k++) {
+        uint nbrE[6] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
+        uint nbrC[6] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
+        bool hasSeed = (own.x != INVALID_ID) || (vt0.x != INVALID_ID) || (vt1.x != INVALID_ID);
+        for (uint k = 0u; k < 6u; k++) {
             uint ne = edgeAdj8[gBase + k];
             if (ne == INVALID_ID) break;
+            nbrE[k] = ne;
             uint c0 = eeCandIn[ne * CAND_STRIDE];
             nbrC[k] = c0;
             if (c0 != INVALID_ID) hasSeed = true;
         }
 
-        if (!usePacked && !hasSeed) {
+        if (!hasSeed) {
             ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
         } else {
-            uint u0, u1;
-            float3 p0, d1;
-            if (usePacked) {
-                EdgeData ed = edgeData[e];
-                u0 = as_type<uint>(ed.p0_u0.w);
-                u1 = as_type<uint>(ed.d_u1.w);
-                p0 = ed.p0_u0.xyz;
-                d1 = ed.d_u1.xyz;
-            } else {
-                uint eo = e * 2u;
-                u0 = edges[eo]; u1 = edges[eo + 1u];
-                p0 = readV3(pos, u0);
-                d1 = readV3(pos, u1) - p0;
-            }
+            float3 p0 = readV3(pos, u0);
+            float3 d1 = readV3(pos, u1) - p0;
             float3 p1 = p0 + d1;
             float aLenSq = dot(d1, d1);
             float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
             float3 loP = min(p0, p1);
             float3 hiP = max(p0, p1);
-            float3 mid = 0.5f * (p0 + p1);
             float trackR2 = u.queryRadius * u.queryRadius;
 
             uint adjU0[6], adjU1[6];
@@ -525,34 +498,33 @@ kernel void st_prop_ee(
             float worstD2 = trackR2;
 
             // 1) Own temporal candidates
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, usePacked, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, usePacked, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, usePacked, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, usePacked, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
 
-            // 2) Graph-JFA: pull top-1 temporal candidate from 4 adjacent edges
-            for (uint k = 0u; k < 4u; k++) {
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, nbrC[k], usePacked, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+            // 2) Graph-JFA: pull top-2 temporal candidates from 6 adjacent edges
+            for (uint k = 0u; k < 6u; k++) {
+                if (nbrC[k] != INVALID_ID) {
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, nbrC[k], false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, eeCandIn[nbrE[k] * CAND_STRIDE + 1u], false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+                }
             }
 
-            // 3) Lossy 5-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3!
-            if (usePacked) {
-                float invCE = 1.0f / (u.queryRadius * 1.72f);
-                int3 c0 = int3(floor(mid * invCE - 0.5f));
-                for (int dz = 0; dz <= 1; dz++) {
-                    for (int dy = 0; dy <= 1; dy++) {
-                        for (int dx = 0; dx <= 1; dx++) {
-                            uint h = hashCell3(c0 + int3(dx, dy, dz), u.hashMask);
-                            uint cnt = edgeHashCount[h];
-                            if (cnt == 0u) continue;
-                            cnt = min(cnt, HASH_SLOTS_EE);
-                            uint hBase = h * 8u;
-                            for (uint s = 0u; s < cnt; s++) {
-                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, edgeHashSlots[hBase + s], true, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
-                            }
-                        }
-                    }
+            // 3) VT-Face-Derived EE: test the 3 edges of each unique face in vtCandOut[u0] U vtCandOut[u1]
+            uint candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
+            for (uint i = 0u; i < 8u; i++) {
+                uint f = candFaces[i];
+                if (f == INVALID_ID) continue;
+                bool dup = false;
+                for (uint j = 0u; j < i; j++) {
+                    if (candFaces[j] == f) { dup = true; break; }
                 }
+                if (dup) continue;
+                uint feBase = f * 3u;
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 0u], false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 1u], false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 2u], false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
             }
 
             // 4) Post-JFA 1-ring edge expansion around closest edge
@@ -563,10 +535,10 @@ kernel void st_prop_ee(
             uint bestE0 = bestId[min0];
             if (bestE0 != INVALID_ID) {
                 uint sBase = bestE0 * 8u;
-                for (uint k = 0u; k < 2u; k++) {
+                for (uint k = 0u; k < 4u; k++) {
                     uint ne = edgeAdj8[sBase + k];
                     if (ne == INVALID_ID) break;
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, usePacked, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, false, pos, edges, edgeData, bestId, bestD2, worstIdx, worstD2);
                 }
                 for (uint k = 0u; k < CAND_K; k++) {
                     if (bestD2[k] < bestD2[min0]) min0 = k;
@@ -576,6 +548,15 @@ kernel void st_prop_ee(
                 uint tid = bestId[0]; float td = bestD2[0];
                 bestId[0] = bestId[min0]; bestD2[0] = bestD2[min0];
                 bestId[min0] = tid; bestD2[min0] = td;
+            }
+            uint min1 = 1u;
+            for (uint k = 2u; k < CAND_K; k++) {
+                if (bestD2[k] < bestD2[min1]) min1 = k;
+            }
+            if (min1 != 1u) {
+                uint tid = bestId[1]; float td = bestD2[1];
+                bestId[1] = bestId[min1]; bestD2[1] = bestD2[min1];
+                bestId[min1] = tid; bestD2[min1] = td;
             }
 
             ((device uint4*)eeCandOut)[e] = uint4(bestId[0], bestId[1], bestId[2], bestId[3]);

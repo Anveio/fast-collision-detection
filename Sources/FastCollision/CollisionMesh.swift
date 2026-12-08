@@ -15,6 +15,7 @@ public struct CollisionMesh {
     public let vertGraph8: [UInt32]     // [V * 8]: up to 6 1-ring + 2 multi-hop jump neighbors
     public let vertAdj8: [UInt32]       // [V * 8]: pure 1-ring neighbors (used by BVH8 lazy leaf exclusion)
     public let faceAdj4: [UInt32]       // [F * 4]: 3 edge-adjacent + 1 2-hop face
+    public let faceEdges: [UInt32]      // [F * 3]: 3 edge IDs per face (for VT-derived EE)
     public let edgeAdj8: [UInt32]       // [E * 8]: up to 6 vertex-adjacent + 2 2-hop edges
     public let compIds: [UInt32]        // [V]: connected component ID per vertex
 
@@ -61,6 +62,18 @@ public struct CollisionMesh {
         let eCount = edgeList.count / 2
         self.edgeCount = eCount
         self.edges = edgeList
+
+        var fEdges = [UInt32](repeating: UInt32.max, count: fCount * 3)
+        for f in 0..<fCount {
+            let v0 = faces[f * 3], v1 = faces[f * 3 + 1], v2 = faces[f * 3 + 2]
+            let pairs: [(UInt32, UInt32)] = [(v0, v1), (v1, v2), (v2, v0)]
+            for k in 0..<3 {
+                let a = pairs[k].0, b = pairs[k].1
+                let key = (UInt64(min(a, b)) << 32) | UInt64(max(a, b))
+                fEdges[f * 3 + k] = edgeKeyToId[key] ?? UInt32.max
+            }
+        }
+        self.faceEdges = fEdges
 
         // 2) Compute average edge length + vertex 1-ring adjacency + incident edge lists
         var vRing1 = [[UInt32]](repeating: [], count: vCount)
