@@ -337,6 +337,233 @@ static std::vector<Scenario> makeScenarios() {
         }
     });
 
+    // Deterministic LCG helper (identical across Swift & C++ for 1:1 Suite v3 parity)
+    auto nextRand = [](uint64_t& state) -> uint32_t {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<uint32_t>(state >> 32);
+    };
+    auto nextFloat = [&nextRand](uint64_t& state) -> float {
+        return static_cast<float>(nextRand(state) >> 8) / static_cast<float>(1u << 24);
+    };
+
+    auto makeUnstructuredSheet = [&nextRand, &nextFloat](int nx, int nz, float size, float yBase, uint64_t seed)
+        -> std::pair<std::vector<float>, std::vector<uint32_t>> {
+        uint64_t rng = seed;
+        std::vector<float> pos;
+        std::vector<uint32_t> faces;
+        pos.reserve(static_cast<size_t>(nx) * nz * 3);
+        faces.reserve(static_cast<size_t>(nx - 1) * (nz - 1) * 6);
+        const float dx = size / static_cast<float>(nx - 1);
+        const float dz = size / static_cast<float>(nz - 1);
+        for (int j = 0; j < nz; ++j) {
+            const float stagger = ((j & 1) == 1) ? 0.5f * dx : 0.0f;
+            for (int i = 0; i < nx; ++i) {
+                float x = (static_cast<float>(i) / static_cast<float>(nx - 1) - 0.5f) * size + stagger;
+                float z = (static_cast<float>(j) / static_cast<float>(nz - 1) - 0.5f) * size;
+                if (i > 0 && i < nx - 1 && j > 0 && j < nz - 1) {
+                    x += (nextFloat(rng) - 0.5f) * 0.44f * dx;
+                    z += (nextFloat(rng) - 0.5f) * 0.44f * dz;
+                }
+                pos.push_back(x); pos.push_back(yBase); pos.push_back(z);
+            }
+        }
+        for (int j = 0; j < nz - 1; ++j) {
+            for (int i = 0; i < nx - 1; ++i) {
+                const uint32_t a = static_cast<uint32_t>(j * nx + i);
+                const uint32_t b = a + 1u;
+                const uint32_t c = a + static_cast<uint32_t>(nx);
+                const uint32_t d = c + 1u;
+                if ((nextRand(rng) & 1u) == 0u) {
+                    faces.insert(faces.end(), {a, c, b, b, c, d});
+                } else {
+                    faces.insert(faces.end(), {a, c, d, a, d, b});
+                }
+            }
+        }
+        return {std::move(pos), std::move(faces)};
+    };
+
+    struct ShuffledMesh {
+        std::vector<float> pos;
+        std::vector<uint32_t> faces;
+        std::vector<int> vPerm;
+    };
+    auto shuffleMesh = [&nextRand](const std::vector<float>& pos, const std::vector<uint32_t>& faces, uint64_t seed)
+        -> ShuffledMesh {
+        uint64_t rng = seed;
+        const int vCnt = static_cast<int>(pos.size() / 3);
+        const int fCnt = static_cast<int>(faces.size() / 3);
+        std::vector<int> vPerm(vCnt);
+        for (int i = 0; i < vCnt; ++i) vPerm[i] = i;
+        for (int i = vCnt - 1; i >= 1; --i) {
+            const int j = static_cast<int>(nextRand(rng) % static_cast<uint32_t>(i + 1));
+            std::swap(vPerm[i], vPerm[j]);
+        }
+        std::vector<int> oldToNew(vCnt);
+        std::vector<float> newPos(pos.size());
+        for (int newId = 0; newId < vCnt; ++newId) {
+            const int oldId = vPerm[newId];
+            oldToNew[oldId] = newId;
+            newPos[newId * 3 + 0] = pos[oldId * 3 + 0];
+            newPos[newId * 3 + 1] = pos[oldId * 3 + 1];
+            newPos[newId * 3 + 2] = pos[oldId * 3 + 2];
+        }
+        std::vector<int> fPerm(fCnt);
+        for (int i = 0; i < fCnt; ++i) fPerm[i] = i;
+        for (int i = fCnt - 1; i >= 1; --i) {
+            const int j = static_cast<int>(nextRand(rng) % static_cast<uint32_t>(i + 1));
+            std::swap(fPerm[i], fPerm[j]);
+        }
+        std::vector<uint32_t> newFaces(faces.size());
+        for (int newF = 0; newF < fCnt; ++newF) {
+            const int oldF = fPerm[newF];
+            newFaces[newF * 3 + 0] = static_cast<uint32_t>(oldToNew[faces[oldF * 3 + 0]]);
+            newFaces[newF * 3 + 1] = static_cast<uint32_t>(oldToNew[faces[oldF * 3 + 1]]);
+            newFaces[newF * 3 + 2] = static_cast<uint32_t>(oldToNew[faces[oldF * 3 + 2]]);
+        }
+        return {std::move(newPos), std::move(newFaces), std::move(vPerm)};
+    };
+
+    // S10: 10K Unstructured Fold
+    auto [rU10Raw, fU10Raw] = makeUnstructuredSheet(100, 100, 0.6f, 0.0f, 0x51A00010ULL);
+    auto u10 = shuffleMesh(rU10Raw, fU10Raw, 0x51A01010ULL);
+    auto rU10 = u10.pos;
+    out.push_back(Scenario{
+        "10K Unstructured Fold", u10.pos, u10.faces, 0.0075f, 30, {15, 20, 25, 29},
+        [rU10, dt](int step) {
+            std::vector<float> p = rU10;
+            const float t = static_cast<float>(step) * dt;
+            const int vCnt = static_cast<int>(rU10.size() / 3);
+            const float bendR = 0.0024f;
+            const float slide = 0.07f * std::sin(11.0f * t);
+            const float pi = 3.14159265358979323846f;
+            for (int v = 0; v < vCnt; ++v) {
+                const float x = rU10[v * 3], z = rU10[v * 3 + 2];
+                if (x < -bendR) {
+                    p[v * 3 + 0] = -x - bendR;
+                    p[v * 3 + 1] = 0.0010f * std::sin(12.0f * x - 14.0f * t) * std::cos(9.0f * z);
+                } else if (x <= bendR) {
+                    const float ang = ((x + bendR) / (2.0f * bendR)) * pi;
+                    p[v * 3 + 0] = -std::sin(ang) * bendR;
+                    p[v * 3 + 1] = (1.0f - std::cos(ang)) * bendR;
+                } else {
+                    p[v * 3 + 0] = (x - bendR) + slide;
+                    p[v * 3 + 1] = 2.0f * bendR + 0.0020f * std::sin(15.0f * x + 18.0f * t) * std::cos(11.0f * z);
+                }
+                p[v * 3 + 2] = z + 0.015f * std::sin(8.0f * t);
+            }
+            return p;
+        }
+    });
+
+    // S11: 12K Irregular Sleeve
+    {
+        const int sleeveNPhi = 120, sleeveNZ = 100;
+        const float pi = 3.14159265358979323846f;
+        uint64_t rng = 0x51A00011ULL;
+        const float radius = 0.055f, length = 0.42f;
+        const float dPhi = 2.0f * pi / static_cast<float>(sleeveNPhi);
+        const float dZ = length / static_cast<float>(sleeveNZ - 1);
+        std::vector<float> rSleeveRaw, sleeveTheta, sleeveZ;
+        rSleeveRaw.reserve(static_cast<size_t>(sleeveNPhi) * sleeveNZ * 3);
+        sleeveTheta.reserve(static_cast<size_t>(sleeveNPhi) * sleeveNZ);
+        sleeveZ.reserve(static_cast<size_t>(sleeveNPhi) * sleeveNZ);
+        for (int j = 0; j < sleeveNZ; ++j) {
+            const float stagger = ((j & 1) == 1) ? 0.5f * dPhi : 0.0f;
+            for (int i = 0; i < sleeveNPhi; ++i) {
+                float phi = static_cast<float>(i) * dPhi + stagger;
+                float z = (static_cast<float>(j) / static_cast<float>(sleeveNZ - 1) - 0.5f) * length;
+                if (j > 0 && j < sleeveNZ - 1) {
+                    phi += (nextFloat(rng) - 0.5f) * 0.40f * dPhi;
+                    z += (nextFloat(rng) - 0.5f) * 0.40f * dZ;
+                }
+                sleeveTheta.push_back(phi);
+                sleeveZ.push_back(z);
+                rSleeveRaw.push_back(radius * std::cos(phi));
+                rSleeveRaw.push_back(radius * std::sin(phi));
+                rSleeveRaw.push_back(z);
+            }
+        }
+        std::vector<uint32_t> fSleeveRaw;
+        fSleeveRaw.reserve(static_cast<size_t>(sleeveNPhi) * (sleeveNZ - 1) * 6);
+        for (int j = 0; j < sleeveNZ - 1; ++j) {
+            for (int i = 0; i < sleeveNPhi; ++i) {
+                const int iNext = (i + 1) % sleeveNPhi;
+                const uint32_t a = static_cast<uint32_t>(j * sleeveNPhi + i);
+                const uint32_t b = static_cast<uint32_t>(j * sleeveNPhi + iNext);
+                const uint32_t c = static_cast<uint32_t>((j + 1) * sleeveNPhi + i);
+                const uint32_t d = static_cast<uint32_t>((j + 1) * sleeveNPhi + iNext);
+                if ((nextRand(rng) & 1u) == 0u) {
+                    fSleeveRaw.insert(fSleeveRaw.end(), {a, c, b, b, c, d});
+                } else {
+                    fSleeveRaw.insert(fSleeveRaw.end(), {a, c, d, a, d, b});
+                }
+            }
+        }
+        auto sh = shuffleMesh(rSleeveRaw, fSleeveRaw, 0x51A01011ULL);
+        auto rSleeve = sh.pos;
+        auto sleevePerm = sh.vPerm;
+        out.push_back(Scenario{
+            "12K Irregular Sleeve", sh.pos, sh.faces, 0.0075f, 30, {15, 20, 25, 29},
+            [rSleeve, sleevePerm, sleeveTheta, sleeveZ, dt](int step) {
+                std::vector<float> p = rSleeve;
+                const float t = static_cast<float>(step) * dt;
+                const int vCnt = static_cast<int>(rSleeve.size() / 3);
+                const float collapse = std::min(1.0f, t * 12.0f);
+                for (int newV = 0; newV < vCnt; ++newV) {
+                    const int oldV = sleevePerm[newV];
+                    const float phi0 = sleeveTheta[oldV];
+                    const float z0 = sleeveZ[oldV];
+                    const float zNorm = z0 / 0.21f;
+                    const float phi = phi0 + 5.5f * t * zNorm;
+                    const float env = 1.0f - 0.65f * zNorm * zNorm;
+                    const float pinchX = 1.0f - 0.92f * collapse * env;
+                    const float pinchY = 1.0f + 0.35f * collapse * env;
+                    const float ripple = 0.0028f * std::sin(24.0f * z0 + 18.0f * t) * std::cos(3.0f * phi0);
+                    const float rx = (0.055f * std::cos(phi0) * pinchX) + ripple * std::cos(phi0);
+                    const float ry = (0.055f * std::sin(phi0) * pinchY) + ripple * std::sin(phi0);
+                    const float c = std::cos(phi - phi0), s = std::sin(phi - phi0);
+                    p[newV * 3 + 0] = c * rx - s * ry;
+                    p[newV * 3 + 1] = s * rx + c * ry;
+                    p[newV * 3 + 2] = z0 * (1.0f - 0.18f * collapse) + 0.003f * std::sin(2.0f * phi0 + 10.0f * t);
+                }
+                return p;
+            }
+        });
+    }
+
+    // S12: Coarse-on-Fine Contact (heterogeneous multi-scale unstructured mesh)
+    {
+        auto [rCoarseL0, fCoarseL0] = makeUnstructuredSheet(28, 28, 0.6f, 0.0f, 0x51A00012ULL);
+        auto [rFineL1, fFineL1] = makeUnstructuredSheet(90, 90, 0.6f, 0.0038f, 0x51A00013ULL);
+        const int coarseVertCount = static_cast<int>(rCoarseL0.size() / 3);
+        std::vector<float> rMixedRaw = rCoarseL0;
+        rMixedRaw.insert(rMixedRaw.end(), rFineL1.begin(), rFineL1.end());
+        std::vector<uint32_t> fMixedRaw = fCoarseL0;
+        fMixedRaw.reserve(fCoarseL0.size() + fFineL1.size());
+        for (uint32_t idx : fFineL1) fMixedRaw.push_back(idx + static_cast<uint32_t>(coarseVertCount));
+        auto sh = shuffleMesh(rMixedRaw, fMixedRaw, 0x51A01012ULL);
+        auto rMixed = sh.pos;
+        auto mixedPerm = sh.vPerm;
+        out.push_back(Scenario{
+            "Coarse-on-Fine Contact", sh.pos, sh.faces, 0.0075f, 30, {15, 20, 25, 29},
+            [rMixed, mixedPerm, coarseVertCount, dt](int step) {
+                std::vector<float> p = rMixed;
+                const float t = static_cast<float>(step) * dt;
+                const int vCnt = static_cast<int>(rMixed.size() / 3);
+                for (int newV = 0; newV < vCnt; ++newV) {
+                    const int oldV = mixedPerm[newV];
+                    const float sign = (oldV < coarseVertCount) ? 1.0f : -1.0f;
+                    const float x = rMixed[newV * 3], z = rMixed[newV * 3 + 2];
+                    p[newV * 3 + 0] = x + sign * 0.16f * t;
+                    p[newV * 3 + 1] = rMixed[newV * 3 + 1] + 0.0024f * std::sin(12.0f * x + 18.0f * t * sign) * std::cos(10.0f * z);
+                    p[newV * 3 + 2] = z + sign * 0.09f * std::sin(7.0f * t);
+                }
+                return p;
+            }
+        });
+    }
+
     return out;
 }
 
@@ -680,7 +907,7 @@ int main(int argc, char** argv) {
     }
     jsonScenes << "\n  ]";
 
-    std::printf("### Overall PR Summary (CUDA — Suite v2, %zu scenes)\n", scenarios.size());
+    std::printf("### Overall PR Summary (CUDA — Suite v3, %zu scenes)\n", scenarios.size());
     std::printf("| Backend | Sum GPU ms (%zu scenes) | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |\n", scenarios.size());
     std::printf("|---|---:|---:|---:|---:|---:|---:|---|\n");
 
