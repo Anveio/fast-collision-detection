@@ -27,11 +27,11 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 |---|---:|---:|---:|---:|---:|---:|---|
 | `bvh8 (exact, s=1)` | **6.006 ms** | 98.4% | 91.7% | 97.5% | 86.1% | 0.29x | PASS |
 | `bvh8 (amort, s=2)` | **3.709 ms** | 95.5% | 90.1% | 94.4% | 87.5% | 0.49x | PASS |
-| `st-knn (hash s=2)` | **2.107 ms** | 91.6% | 90.3% | 89.9% | 85.6% | 0.29x | PASS |
-| `st-knn (hash s=1)` | **2.464 ms** | 95.7% | 93.3% | 94.1% | 88.4% | 0.30x | PASS |
+| `st-knn (hash s=2)` | **2.013 ms** | 91.6% | 91.2% | 90.0% | 86.4% | 0.29x | PASS |
+| `st-knn (hash s=1)` | **2.464 ms** | 95.8% | 94.3% | 94.1% | 89.3% | 0.30x | PASS |
 
 *Obvious open challenges right now (Suite v2):*
-- **ST-kNN hackers:** `st-knn (s=2)` is **2.85× faster** than exact `bvh8` (`2.107 ms` vs `6.006 ms`), and `st-knn (s=1)` beats exact `bvh8` on EE (`93.3%` vs `91.7%`), **but** `32K Single-Layer Fold` VT drops to `69.3%` (`s=2`) / `78.7%` (`s=1`) and `8K Fast Flick` drops to `75.0%` on `s=2` — fix high-density fold bucket overflow & fast-motion tracking while staying under `2.0 ms`!
+- **ST-kNN hackers:** `st-knn (s=2)` is **~3× faster** than exact `bvh8` (`2.013 ms` vs `6.006 ms`), and `st-knn (s=1)` beats exact `bvh8` on EE (`94.3%` vs `91.7%`), **but** `32K Single-Layer Fold` VT drops to `69.6%` (`s=2`) / `79.5%` (`s=1`) and `8K Fast Flick` drops to `75.0%` on `s=2` — fix high-density fold bucket overflow & fast-motion tracking while staying under `2.0 ms`!
 - **BVH8 hackers:** Push `bvh8 (exact, s=1)` under `3.5 ms`, or improve `bvh8 (amort, s=2)` on `8K Fast Flick` (`75.0%`) & `32K Shear` (`84.7%/75.6%`) via velocity-expanded bounds!
 
 ---
