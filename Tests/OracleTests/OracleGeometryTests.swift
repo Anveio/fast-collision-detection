@@ -32,6 +32,27 @@ final class OracleGeometryTests: XCTestCase {
         XCTAssertTrue(result.eeTopK.contains(ExactCpuOracle.packKey(min(i, j), max(i, j))))
     }
 
+    func testHighValenceNeighbourFacesAreLocal() {
+        // A flat disc whose centre has 12 neighbours. Every face within range of the centre touches
+        // it or a neighbour and lies 3.9 mm away, outside the crease radius.
+        let n = 12
+        let step = 2 * Float.pi / Float(n)
+        var pos = [Float](repeating: 0, count: 3 * (1 + 2 * n))
+        var faces = [UInt32]()
+        for i in 0..<n {
+            pos[3 * (1 + i)] = 0.004 * cos(Float(i) * step)
+            pos[3 * (1 + i) + 2] = 0.004 * sin(Float(i) * step)
+            pos[3 * (1 + n + i)] = 0.008 * cos((Float(i) + 0.5) * step)
+            pos[3 * (1 + n + i) + 2] = 0.008 * sin((Float(i) + 0.5) * step)
+            let r0 = UInt32(1 + i), r1 = UInt32(1 + (i + 1) % n)
+            let o0 = UInt32(1 + n + i), o1 = UInt32(1 + n + (i + 1) % n)
+            faces += [0, r0, r1, r0, o0, r1, r1, o0, o1]
+        }
+        let mesh = CollisionMesh(restPositions: pos, faces: faces)
+        let result = ExactCpuOracle.evaluate(mesh: mesh, pos: pos, queryRadius: 0.0075)
+        XCTAssertFalse(result.vtTopK.contains { $0 >> 32 == 0 })
+    }
+
     func testFiniteSegmentDistances() {
         typealias V = SIMD3<Float>
         // Skew interiors at 0.01 degrees, an exterior line intersection, parallel overlap,

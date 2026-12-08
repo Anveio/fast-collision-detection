@@ -166,14 +166,9 @@ static inline int64_t cellKey(int32_t x, int32_t y, int32_t z) {
          | static_cast<int64_t>(z & 0x1FFFFF);
 }
 
-static inline bool is1Ring(const std::vector<uint32_t>& adj8, uint32_t v, uint32_t target) {
-    const size_t base = static_cast<size_t>(v) * 8;
-    for (size_t k = 0; k < 8; ++k) {
-        const uint32_t nb = adj8[base + k];
-        if (nb == UINT32_MAX) return false;
-        if (nb == target) return true;
-    }
-    return false;
+// Whether v and target share a mesh edge. Uses every neighbour: mesh.vertAdj8 keeps only the first 8.
+static inline bool is1Ring(const std::vector<std::vector<uint32_t>>& ring, uint32_t v, uint32_t target) {
+    return std::find(ring[v].begin(), ring[v].end(), target) != ring[v].end();
 }
 
 /// Exact CPU spatial-hash oracle (1:1 port of `Sources/fcd-bench/Oracle.swift`).
@@ -193,6 +188,12 @@ static inline ExactOracleResult evaluate(
     const float invCell = 1.0f / cell;
 
     ExactOracleResult res;
+
+    std::vector<std::vector<uint32_t>> ring(vCount);
+    for (uint32_t e = 0; e < eCount; ++e) {
+        ring[mesh.edges[e * 2]].push_back(mesh.edges[e * 2 + 1]);
+        ring[mesh.edges[e * 2 + 1]].push_back(mesh.edges[e * 2]);
+    }
 
     // 1) Exact Face Hash
     std::unordered_map<int64_t, std::vector<uint32_t>> faceGrid;
@@ -247,9 +248,9 @@ static inline ExactOracleResult evaluate(
                         const V3 a = readV3(pos, f0), b = readV3(pos, f1), c = readV3(pos, f2);
                         const float d2 = triDistSq(a, b, c, p);
                         if (d2 >= r2) continue;
-                        const bool isAdj = is1Ring(mesh.vertAdj8, v, f0)
-                                        || is1Ring(mesh.vertAdj8, v, f1)
-                                        || is1Ring(mesh.vertAdj8, v, f2);
+                        const bool isAdj = is1Ring(ring, v, f0)
+                                        || is1Ring(ring, v, f1)
+                                        || is1Ring(ring, v, f2);
                         if (isAdj && d2 >= CREASE_R2) continue;
                         hits.emplace_back(d2, f);
                     }
@@ -320,8 +321,8 @@ static inline ExactOracleResult evaluate(
                         const V3 q0 = readV3(pos, v0), q1 = readV3(pos, v1);
                         const float d2 = edgeDistSq(p0, p1, q0, q1);
                         if (d2 >= r2) continue;
-                        const bool isAdj = is1Ring(mesh.vertAdj8, u0, v0) || is1Ring(mesh.vertAdj8, u0, v1)
-                                        || is1Ring(mesh.vertAdj8, u1, v0) || is1Ring(mesh.vertAdj8, u1, v1);
+                        const bool isAdj = is1Ring(ring, u0, v0) || is1Ring(ring, u0, v1)
+                                        || is1Ring(ring, u1, v0) || is1Ring(ring, u1, v1);
                         if (isAdj && d2 >= CREASE_R2) continue;
                         hits.emplace_back(d2, o);
                     }

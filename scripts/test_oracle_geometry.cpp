@@ -58,5 +58,25 @@ int main() {
             }
         }
     }
+    {
+        // A flat disc whose centre has 12 neighbours. Every face within range of the centre touches
+        // it or a neighbour and lies 3.9 mm away, outside the crease radius.
+        const uint32_t n = 12;
+        const double step = 2 * std::acos(-1.0) / n;
+        std::vector<float> pos(3 * (1 + 2 * n), 0.0f);
+        std::vector<uint32_t> faces;
+        for (uint32_t i = 0; i < n; ++i) {
+            pos[3 * (1 + i)] = 0.004f * std::cos(i * step);
+            pos[3 * (1 + i) + 2] = 0.004f * std::sin(i * step);
+            pos[3 * (1 + n + i)] = 0.008f * std::cos((i + 0.5) * step);
+            pos[3 * (1 + n + i) + 2] = 0.008f * std::sin((i + 0.5) * step);
+            const uint32_t r0 = 1 + i, r1 = 1 + (i + 1) % n, o0 = 1 + n + i, o1 = 1 + n + (i + 1) % n;
+            faces.insert(faces.end(), {0, r0, r1, r0, o0, r1, r1, o0, o1});
+        }
+        const fcd::CollisionMesh mesh(pos.data(), 1 + 2 * n, faces.data(), 3 * n);
+        for (uint64_t key : evaluate(mesh, pos, 0.0075f).vtTopK) {
+            check(key >> 32 != 0, "face beside a 12-neighbour vertex counted as a contact");
+        }
+    }
     std::puts("CPU oracle geometry passed");
 }
