@@ -19,24 +19,24 @@ cd fast-collision-detection
 bash scripts/score.sh
 ```
 
-Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift`) across **9 dynamic over-time trajectories (Suite v2)** (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`), reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
+Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **12 dynamic over-time trajectories (Suite v3)** — 9 regular-grid stress scenes (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`) plus **3 unstructured, irregular-valence, ID-shuffled scenes** (`10K Unstructured Fold`, `12K Irregular Sleeve` 3D shell, `Coarse-on-Fine Contact`) — reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
 
-### Current Scoreboard — Suite v2 (9 scenes — see [LEADERBOARD.md](LEADERBOARD.md))
+### Current Scoreboard — Suite v3 (12 scenes — see [LEADERBOARD.md](LEADERBOARD.md))
 
-**Active Hillclimb Targets** (`st-knn` & `bvh8`) vs. **Reference Baselines** (`grid-hash`, `Newton/Warp`, etc.):
+**Active Hillclimb Targets** (`st-knn` & `bvh8`) vs. **Reference Baselines** (`grid-hash`, `Metal Hardware RT`, `BVTT Front Tracking`, `Newton/Warp`, `GIPC Morton LBVH`):
 
-#### Apple M5 (Metal, `bash scripts/score.sh`)
-| Category | Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
+#### Apple M5 (Metal, `bash scripts/score.sh` — Suite v3, 12 scenes)
+| Category | Backend | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **6.684 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Hillclimb | `bvh8 (amort, s=2)` | **4.819 ms** | 100.0% | 97.8% | 98.8% | 97.5% | 0.53x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **2.465 ms** | 99.9% | 99.5% | 99.8% | 98.2% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **3.215 ms** | 99.9% | 99.5% | 99.8% | 98.3% | 0.31x | PASS |
-| Reference | `grid-hash (exact)` | **20.016 ms** | 99.8% | 99.1% | 99.9% | 99.2% | 0.31x | PASS |
-| Reference | `Metal Hardware RT` (`baselines/metal_rt/`) | **42.280 ms** | exact | exact | — | — | — | REF |
-| Reference | `BVTT Front Tracking` (`baselines/bvtt_front/`, Tang et al. style) | **64.675 ms** | exhaustive | exhaustive | — | — | — | REF |
+| Hillclimb | `bvh8 (exact, s=1)` | **8.669 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (amort, s=2)` | **6.222 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **3.564 ms** | 99.7% | 98.6% | 98.5% | 96.0% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **4.640 ms** | 99.8% | 98.5% | 98.7% | 96.2% | 0.31x | PASS |
+| Reference | `grid-hash (exact)` | **30.548 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
 
-#### NVIDIA Tesla T4 (CUDA, `bash scripts/score_cuda.sh --device-only`)
+*(External Suite v2 9-scene Metal references on Apple M5: `Metal Hardware RT` [`baselines/metal_rt/`] **42.280 ms**, `BVTT Front Tracking` [`baselines/bvtt_front/`, Tang et al. style] **64.675 ms**, vs. `st-knn (hash s=2)` **2.465 ms** on the same 9 scenes.)*
+
+#### NVIDIA Tesla T4 (CUDA, `bash scripts/score_cuda.sh --device-only` — Suite v2, 9 scenes)
 | Category | Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | Hillclimb | `bvh8 (exact, s=1)` | **6.789 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
@@ -49,9 +49,9 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 
 > **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the two active hillclimb targets (**`st-knn`** and **`bvh8`**). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
-*Open challenges right now (Suite v2):*
-- **ST-kNN hackers:** `st-knn (s=2)` already hits **99.5% VT / 99.2% EE** at **`2.16 ms`** on M5 (**3.2× faster** than exact `bvh8`, **9.3× faster** than `grid-hash`) — push it under **`1.5 ms`** on M5 without losing recall, or lift `32K Single-Layer Fold` (`96.1% VT`) & `8K Tight Twist` (`96.4% EE`) above `99%`!
-- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under **`3.5 ms`** on M5 and **`4.5 ms`** on T4 while preserving `100.0%` recall!
+*Open challenges right now (Suite v3 — 12 scenes):*
+- **ST-kNN hackers:** `st-knn (s=2)` hits **99.7% VT / 98.6% EE** across all 12 scenes at **`3.56 ms`** on M5 (**2.43× faster** than exact `bvh8`, **8.57× faster** than `grid-hash`) — push it under **`2.5 ms`** on M5 without losing recall, or lift the new unstructured targets (`12K Irregular Sleeve` `94.5% EE Crit / 84.4% EE Top-4` and `Coarse-on-Fine Contact` `95.0% EE Crit`) above `98%`!
+- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under **`5.0 ms`** on M5 across all 12 scenes while preserving `100.0%` recall!
 
 ---
 
