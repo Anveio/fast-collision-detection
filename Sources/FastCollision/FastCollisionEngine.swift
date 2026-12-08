@@ -251,11 +251,15 @@ public final class FastCollisionEngine {
                 faceVerts[k] = SIMD4<UInt32>(mesh.faces[fid*3], mesh.faces[fid*3+1], mesh.faces[fid*3+2], UInt32(fid))
             }
             let edgeOrder = CollisionMesh.buildBvh8Order(centroids: edgeCentroids, compIds: edgeComps, numLevels: edgeLevels)
-            var edgeVerts = [SIMD4<UInt32>](repeating: .zero, count: e)
+            // The edge records are followed by two uint4s per leaf, containing its
+            // eight original IDs. Zero padding can never own a pair.
+            let idVectors = 2 * Int(edgeCounts[0])
+            var edgeVerts = [SIMD4<UInt32>](repeating: .zero, count: e + idVectors)
             var slotForEdge = [Int](repeating: 0, count: e)
             for k in 0..<e {
                 let eid = Int(edgeOrder[k])
                 slotForEdge[eid] = k
+                edgeVerts[e + k / 4][k % 4] = UInt32(eid)
                 edgeVerts[k] = SIMD4<UInt32>(mesh.edges[eid*2], mesh.edges[eid*2+1], UInt32(eid), 0)
             }
             // The fourth lane stores the earliest BVH slot with a higher mesh edge ID.

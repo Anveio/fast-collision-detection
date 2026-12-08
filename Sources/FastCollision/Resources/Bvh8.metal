@@ -1393,13 +1393,17 @@ inline void bvh8QueryBoth(
                     uint skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
                 }
+                // Reject backward and padded slots before loading candidate endpoints.
+                device const uint4* leafIDs = edgeVertsOrdered + edgeU.primCount + curIdx * 2u;
+                uint4 loIDs = leafIDs[0], hiIDs = leafIDs[1];
+                uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), loIDs > origE)
+                           | select(uint4(0), uint4(16, 32, 64, 128), hiIDs > origE);
+                mask &= bits.x | bits.y | bits.z | bits.w;
                 if (mask != 0u) {
                     while (mask != 0u) {
                         uint c = ctz(mask);
                         mask &= (mask - 1u);
                         uint4 ov = edgeVertsOrdered[pBase + c];
-                        // Rank contacts for the lower mesh edge ID, independent of BVH order.
-                        if (ov.z <= origE) continue;
                         uint v0 = ov.x, v1 = ov.y;
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                         float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
