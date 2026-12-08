@@ -175,6 +175,8 @@ cudaError_t launchBvh8(
     uint32_t* d_vtPairF,
     uint32_t* d_eePair0,
     uint32_t* d_eePair1,
+    uint32_t* d_prevVt,
+    uint32_t* d_prevEe,
     cudaStream_t stream
 );
 
