@@ -317,11 +317,15 @@ __global__ void st_prop_vt_kernel(
                 evalFaceCand(v, p, ring6, rev.w, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
             }
 
-            // 2) Pull one temporal seed from each one-ring vertex neighbor.
+            // Supplement temporal propagation when no spatial hash is queried.
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
                 if (nbr0[k] != INVALID_ID) {
                     evalFaceCand(v, p, ring6, nbr0[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    if (effDoHash == 0u) {
+                        const uint32_t second = __ldg(vtCandIn + ring6[k] * CAND_STRIDE + 1u);
+                        evalFaceCand(v, p, ring6, second, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    }
                 }
             }
 
@@ -349,39 +353,17 @@ __global__ void st_prop_vt_kernel(
                 }
             }
 
-            // Select from the pre-refinement Top-4; evaluating a neighbor can replace a seed.
-            uint32_t primarySlot = 0u;
+            // Snapshot the frontier: a closer face can replace any live Top-4 slot.
+            const uint32_t seeds[CAND_K] = {bestId[0], bestId[1], bestId[2], bestId[3]};
             #pragma unroll
-            for (uint32_t k = 1u; k < CAND_K; ++k) {
-                if (bestD2[k] < bestD2[primarySlot]) primarySlot = k;
-            }
-            const uint32_t primary = bestId[primarySlot];
-            if (primary != INVALID_ID) {
-                const uint4 primaryAdj = __ldg(reinterpret_cast<const uint4*>(faceAdj4) + primary);
-                uint32_t secondary = INVALID_ID;
-                float secondaryD2 = trackR2;
+            for (uint32_t j = 0u; j < CAND_K; ++j) {
+                const uint32_t seed = seeds[j];
+                if (seed == INVALID_ID) continue;
+                const uint4 adjacent = __ldg(reinterpret_cast<const uint4*>(faceAdj4) + seed);
+                const uint32_t neighbors[4] = {adjacent.x, adjacent.y, adjacent.z, adjacent.w};
                 #pragma unroll
-                for (uint32_t k = 0u; k < CAND_K; ++k) {
-                    const uint32_t face = bestId[k];
-                    if (face == INVALID_ID || face == primary) continue;
-                    // For a local primary, seek a non-local seed. Otherwise seek a
-                    // critical seed outside the primary's stored four-face neighborhood.
-                    const bool distinct = bestLocal[primarySlot] ? !bestLocal[k] :
-                        (bestD2[k] < 0.25f * trackR2 && face != primaryAdj.x && face != primaryAdj.y &&
-                         face != primaryAdj.z && face != primaryAdj.w);
-                    if (distinct && bestD2[k] < secondaryD2) {
-                        secondary = face;
-                        secondaryD2 = bestD2[k];
-                    }
-                }
-                evalFaceCand(v, p, ring6, primaryAdj.x, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                evalFaceCand(v, p, ring6, primaryAdj.y, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                evalFaceCand(v, p, ring6, primaryAdj.z, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                if (secondary != INVALID_ID) {
-                    const uint4 secondaryAdj = __ldg(reinterpret_cast<const uint4*>(faceAdj4) + secondary);
-                    evalFaceCand(v, p, ring6, secondaryAdj.x, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                    evalFaceCand(v, p, ring6, secondaryAdj.y, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                    evalFaceCand(v, p, ring6, secondaryAdj.z, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    evalFaceCand(v, p, ring6, neighbors[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
                 }
             }
             // CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
