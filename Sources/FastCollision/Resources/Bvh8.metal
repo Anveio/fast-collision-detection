@@ -751,6 +751,25 @@ inline half3 bvh4RoundUpHalf3(float3 v) {
     return select(h, half3(adj), fv < v);
 }
 
+// Nearest candidates kept per query. The engine sets it at compile time:
+// 4 for exact (bvhStride 1), 4 * bvhStride when amortized, so the reused pair
+// list still covers contacts that become nearest before the next detection.
+#ifndef BVH8_TOP_K
+#define BVH8_TOP_K 4
+#endif
+
+inline uint bvh8WorstIdx(thread const float* d) {
+#if BVH8_TOP_K == 4
+    uint w0 = (d[1] > d[0]) ? 1u : 0u;
+    uint w1 = (d[3] > d[2]) ? 3u : 2u;
+    return (d[w1] > d[w0]) ? w1 : w0;
+#else
+    uint w = 0u;
+    for (uint i = 1u; i < BVH8_TOP_K; i++) { w = (d[i] > d[w]) ? i : w; }
+    return w;
+#endif
+}
+
 struct Bvh8Node {
     half4 minX0; half4 minX1;
     half4 minY0; half4 minY1;
@@ -995,7 +1014,7 @@ kernel void bvh8_query_both(
     uint lid [[thread_index_in_threadgroup]],
     uint tgSize [[threads_per_threadgroup]]
 ) {
-    constexpr uint TOP_K = 4u;
+    constexpr uint TOP_K = BVH8_TOP_K;
     uint stack[32];
     uint topId[TOP_K];
     float topD2[TOP_K];
@@ -1064,18 +1083,14 @@ kernel void bvh8_query_both(
                                 topD2[topCnt] = d2;
                                 topCnt++;
                                 if (topCnt == TOP_K) {
-                                    uint w0 = (topD2[1] > topD2[0]) ? 1u : 0u;
-                                    uint w1 = (topD2[3] > topD2[2]) ? 3u : 2u;
-                                    worstIdx = (topD2[w1] > topD2[w0]) ? w1 : w0;
+                                    worstIdx = bvh8WorstIdx(topD2);
                                     r2 = topD2[worstIdx];
                                     r2H = half(r2 * 1.005f + 1.0e-6f);
                                 }
                             } else {
                                 topId[worstIdx] = fv.w;
                                 topD2[worstIdx] = d2;
-                                uint w0 = (topD2[1] > topD2[0]) ? 1u : 0u;
-                                uint w1 = (topD2[3] > topD2[2]) ? 3u : 2u;
-                                worstIdx = (topD2[w1] > topD2[w0]) ? w1 : w0;
+                                worstIdx = bvh8WorstIdx(topD2);
                                 r2 = topD2[worstIdx];
                                 r2H = half(r2 * 1.005f + 1.0e-6f);
                             }
@@ -1198,18 +1213,14 @@ kernel void bvh8_query_both(
                                 topD2[topCnt] = d2;
                                 topCnt++;
                                 if (topCnt == TOP_K) {
-                                    uint w0 = (topD2[1] > topD2[0]) ? 1u : 0u;
-                                    uint w1 = (topD2[3] > topD2[2]) ? 3u : 2u;
-                                    worstIdx = (topD2[w1] > topD2[w0]) ? w1 : w0;
+                                    worstIdx = bvh8WorstIdx(topD2);
                                     r2 = topD2[worstIdx];
                                     r2H = half(r2 * 1.005f + 1.0e-6f);
                                 }
                             } else {
                                 topId[worstIdx] = ov.z;
                                 topD2[worstIdx] = d2;
-                                uint w0 = (topD2[1] > topD2[0]) ? 1u : 0u;
-                                uint w1 = (topD2[3] > topD2[2]) ? 3u : 2u;
-                                worstIdx = (topD2[w1] > topD2[w0]) ? w1 : w0;
+                                worstIdx = bvh8WorstIdx(topD2);
                                 r2 = topD2[worstIdx];
                                 r2H = half(r2 * 1.005f + 1.0e-6f);
                             }

@@ -21,7 +21,7 @@ typedef struct FcdConfig {
     uint32_t max_vt_pairs;   // 0 = auto (vertex_count * 4)
     uint32_t max_ee_pairs;   // 0 = auto (edge_count * 4)
     uint32_t hash_stride;    // ST-kNN: rebuild hash every N steps (default 2; 1 = every step; 0 = hash-free)
-    uint32_t bvh_stride;     // BVH8: refit+query every N steps (default 1 = exact every step; 2 = amortized)
+    uint32_t bvh_stride;     // BVH8: refit+query every N steps (default 1 = exact every step; 2 = amortized, keeps 4*N nearest per query)
 } FcdConfig;
 
 typedef struct FcdDetectStats {
