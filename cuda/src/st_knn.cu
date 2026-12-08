@@ -58,10 +58,10 @@ __device__ __forceinline__ float closestEdgeEdgeDistSqFast(
     const float f = f3_dot(d2, r);
     const float c = f3_dot(d1, r);
     const float b = f3_dot(d1, d2);
-    const float ae = a * e;
-    const float denom = fmaf(a, e, -(b * b));
-    float s = (denom > fmaxf(1.0e-12f, 1.0e-6f * ae))
-            ? clamp01(fmaf(b, f, -(c * e)) / denom)
+    const float3 n = f3_cross(d1, d2);
+    const float denom = f3_dot(n, n);
+    float s = (denom > 1.0e-12f * a * e)
+            ? clamp01(f3_dot(f3_cross(d2, r), n) / denom)
             : 0.0f;
     float t = fmaf(b, s, f) * invE;
     if (t <= 0.0f) {
