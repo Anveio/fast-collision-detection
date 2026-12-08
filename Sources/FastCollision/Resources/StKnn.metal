@@ -419,6 +419,8 @@ kernel void st_prop_ee(
     device uint* eePair0 [[buffer(9)]],
     device uint* eePair1 [[buffer(10)]],
     device const uint* vertGraph8 [[buffer(11)]],
+    device const uint* faceHashCount [[buffer(12)]],
+    device const uint* faceHashSlots [[buffer(13)]],
     uint e [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
@@ -445,7 +447,8 @@ kernel void st_prop_ee(
             if (c0 != INVALID_ID) hasSeed = true;
         }
 
-        if (!hasSeed) {
+        // On hash steps an edge with no seeds still runs: step 3b below can find it a first candidate.
+        if (!hasSeed && u.doHash == 0u) {
             ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
         } else {
             float3 p0 = readV3(pos, u0);
@@ -501,6 +504,21 @@ kernel void st_prop_ee(
                 evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 0u], pos, edges, bestId, bestD2, worstIdx, worstD2);
                 evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 1u], pos, edges, bestId, bestD2, worstIdx, worstD2);
                 evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 2u], pos, edges, bestId, bestD2, worstIdx, worstD2);
+            }
+
+            // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
+            //     hash is fresh and the list still has an open slot, try the edges of the faces in the
+            //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
+            if (u.doHash != 0u && worstD2 == trackR2) {
+                float invC = 1.0f / (u.queryRadius * 1.72f);
+                uint h = hashCell3(int3(floor((p0 + p1) * (0.5f * invC))), u.hashMask);
+                uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
+                for (uint s = 0u; s < cnt; s++) {
+                    uint feBase = faceHashSlots[h * 8u + s] * 3u;
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 0u], pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 1u], pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + 2u], pos, edges, bestId, bestD2, worstIdx, worstD2);
+                }
             }
 
             // 4) Post-JFA 1-ring edge expansion around closest edge

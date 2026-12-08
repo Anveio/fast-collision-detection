@@ -529,6 +529,8 @@ public final class FastCollisionEngine {
         enc.setBuffer(eePair0, offset: 0, index: 9)
         enc.setBuffer(eePair1, offset: 0, index: 10)
         enc.setBuffer(bufVertGraph8, offset: 0, index: 11)
+        enc.setBuffer(bufFaceHashCount, offset: 0, index: 12)
+        enc.setBuffer(bufFaceHashSlots, offset: 0, index: 13)
         enc.dispatchThreadgroups(MTLSize(width: (e + 127) / 128, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         return true
