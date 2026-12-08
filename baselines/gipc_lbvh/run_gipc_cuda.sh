@@ -15,9 +15,23 @@ if [[ -z "$ARCH" ]]; then
     ARCH="sm_${SM}"
 fi
 
-echo "Building upstream GIPC Morton LBVH reference benchmark ($ARCH) ..."
+EIGEN_INC=""
+for d in /usr/include/eigen3 /usr/local/include/eigen3 /tmp/eigen; do
+    if [[ -f "$d/Eigen/Eigen" ]]; then
+        EIGEN_INC="$d"
+        break
+    fi
+done
+if [[ -z "$EIGEN_INC" ]]; then
+    echo "Eigen3 headers not found; cloning Eigen 3.4 headers into /tmp/eigen ..."
+    git clone --depth 1 --branch 3.4.0 https://gitlab.com/libeigen/eigen.git /tmp/eigen
+    EIGEN_INC="/tmp/eigen"
+fi
+
+echo "Building upstream GIPC Morton LBVH reference benchmark ($ARCH, Eigen=$EIGEN_INC) ..."
 nvcc -O3 -std=c++17 -arch="$ARCH" \
     -I"$GIPC_DIR/GPU_IPC" \
+    -I"$EIGEN_INC" \
     "$ROOT_DIR/baselines/gipc_lbvh/bench_gipc_lbvh.cu" \
     "$GIPC_DIR/GPU_IPC/mlbvh.cu" \
     "$GIPC_DIR/GPU_IPC/cuda_cub_wrappers.cu" \
