@@ -343,6 +343,9 @@ public final class FastCollisionEngine {
 
     /// Zero-copy GPU encoding directly into the caller's `MTLComputeCommandEncoder`.
     /// `counters` must hold `atomic_uint[0] = vtCount`, `atomic_uint[1] = eeCount`.
+    /// Returns `false` when nothing was encoded (a skipped `bvhStride` step): the pair
+    /// buffers and `counters` still hold the previous detection's results.
+    @discardableResult
     public func encodeDetect(
         encoder enc: MTLComputeCommandEncoder,
         positions bufPos: MTLBuffer,
@@ -354,7 +357,7 @@ public final class FastCollisionEngine {
         counters: MTLBuffer,
         maxVtPairs overrideMaxVt: Int? = nil,
         maxEePairs overrideMaxEe: Int? = nil
-    ) {
+    ) -> Bool {
         let v = mesh.vertexCount
         let f = mesh.faceCount
         let e = mesh.edgeCount
@@ -366,7 +369,7 @@ public final class FastCollisionEngine {
             let stride = max(1, config.bvhStride)
             let doBvh = (Int(stepCounter) % stride) == 0
             stepCounter &+= 1
-            if !doBvh { return }
+            if !doBvh { return false }
 
             bvh8FaceU.queryRadius = qR; bvh8FaceU.queryRadiusSq = qR * qR; bvh8FaceU.maxPairs = maxVt
             bvh8EdgeU.queryRadius = qR; bvh8EdgeU.queryRadiusSq = qR * qR; bvh8EdgeU.maxPairs = maxEe
@@ -436,7 +439,7 @@ public final class FastCollisionEngine {
             enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
             enc.dispatchThreadgroups(MTLSize(width: Int(vtTgCount) + eeTgCount, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
-            return
+            return true
         }
 
         // --- ST-kNN (Spatio-Temporal k-NN Graph-JFA + Rotating Lossy Hash Sampler) ---
@@ -527,6 +530,7 @@ public final class FastCollisionEngine {
         enc.setBuffer(bufStEdgeData, offset: 0, index: 12)
         enc.dispatchThreadgroups(MTLSize(width: (e + 127) / 128, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        return true
     }
 
     /// Standalone synchronous detect from CPU float pointer (used by C ABI, Python, and benchmarks).
@@ -543,7 +547,7 @@ public final class FastCollisionEngine {
 
         let cmd = queue.makeCommandBuffer()!
         let enc = cmd.makeComputeCommandEncoder(dispatchType: .concurrent)!
-        encodeDetect(
+        let encoded = encodeDetect(
             encoder: enc,
             positions: bufStandalonePos,
             queryRadius: queryRadius,
@@ -554,10 +558,16 @@ public final class FastCollisionEngine {
             counters: bufStandaloneCounters
         )
         enc.endEncoding()
-        cmd.commit()
-        cmd.waitUntilCompleted()
 
-        let gpuMs = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+        // A skipped step encodes no work. Don't commit it: an empty command buffer's
+        // gpuStartTime is stale (it repeats the previous buffer's), so gpuEnd - gpuStart
+        // would bill this step for the previous step's GPU work plus the idle gap.
+        var gpuMs = 0.0
+        if encoded {
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            gpuMs = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+        }
         let cnts = bufStandaloneCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
         let vtCnt = min(Int(cnts[0]), maxVtPairs)
         let eeCnt = min(Int(cnts[1]), maxEePairs)
