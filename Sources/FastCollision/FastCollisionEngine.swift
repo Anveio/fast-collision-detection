@@ -121,7 +121,7 @@ private struct Bvh8CflIndirectParams {
 
 private struct StCflIndirectParams {
     var clearTg: UInt32 = 0
-    var pad0: UInt32 = 0
+    var forgetBuild: UInt32 = 0
     var pad1: UInt32 = 0
     var pad2: UInt32 = 0
 }
@@ -160,8 +160,9 @@ public final class FastCollisionEngine {
         device.makeBuffer(length: max(1, mesh.faceCount) * 48, options: .storageModePrivate)!,
         device.makeBuffer(length: max(1, mesh.edgeCount) * 32, options: .storageModePrivate)!
     )
-    /// `bufStDoHashFlag` may still hold a CFL-triggered refresh from an earlier step.
-    private var stRefreshFlagMayBeSet = false
+    /// `bufStDoHashFlag` may still hold a CFL-triggered refresh, or the record of a hash build,
+    /// from an earlier step.
+    private var stHashStateMayBeSet = false
     private let bufVtCandA: MTLBuffer
     private let bufVtCandB: MTLBuffer
     private let bufEeCandA: MTLBuffer
@@ -380,6 +381,7 @@ public final class FastCollisionEngine {
         bufEeRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
         bufStPrevPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
         bufStCflFlag      = Self.makeZeroBuf(device, 16)
+        // [0] CFL refresh flag, [1] step of the last hash build, [2] that build's 1/cell (bits).
         bufStDoHashFlag   = Self.makeZeroBuf(device, 16)
         bufStIndirectArgs = Self.makeZeroBuf(device, 32)
 
@@ -487,7 +489,7 @@ public final class FastCollisionEngine {
         memset(bufBvh8FastFlag.contents(), 0, 16)
         memset(bufStCflFlag.contents(), 0, 16)
         memset(bufStDoHashFlag.contents(), 0, 16)
-        stRefreshFlagMayBeSet = false
+        stHashStateMayBeSet = false
         stepCounter = 0
         bvhDetectCount = 0
     }
@@ -832,6 +834,7 @@ public final class FastCollisionEngine {
             enc.dispatchThreadgroups(MTLSize(width: clearTg, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
+            stHashStateMayBeSet = true
         } else if config.hashStride > 1 && curDetect > 0 {
             enc.setComputePipelineState(pipelines.psoStCflCheck)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
@@ -852,7 +855,7 @@ public final class FastCollisionEngine {
             enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
-            stRefreshFlagMayBeSet = true
+            stHashStateMayBeSet = true
 
             enc.setComputePipelineState(pipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
@@ -863,11 +866,11 @@ public final class FastCollisionEngine {
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
         } else {
-            if stRefreshFlagMayBeSet {
-                // hashStride was lowered to 0 after a CFL-triggered refresh. Clear that flag (no CFL
-                // check ran on this step, so st_cfl_prepare writes 0), or the kernels would go on
-                // treating every step as a hash step.
-                var cflU = StCflIndirectParams(clearTg: 0)
+            if stHashStateMayBeSet {
+                // hashStride was lowered to 0 after the hash had been in use. Clear the CFL refresh
+                // flag (no CFL check ran on this step, so st_cfl_prepare writes 0) and the record of
+                // the last build, or the kernels would go on probing the old table.
+                var cflU = StCflIndirectParams(clearTg: 0, forgetBuild: 1)
                 enc.setComputePipelineState(pipelines.psoStCflPrepare)
                 enc.setBytes(&cflU, length: MemoryLayout<StCflIndirectParams>.stride, index: 0)
                 enc.setBuffer(bufStCflFlag, offset: 0, index: 1)
@@ -876,7 +879,7 @@ public final class FastCollisionEngine {
                 enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
                                          threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
                 enc.memoryBarrier(scope: .buffers)
-                stRefreshFlagMayBeSet = false
+                stHashStateMayBeSet = false
             }
             enc.setComputePipelineState(pipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)

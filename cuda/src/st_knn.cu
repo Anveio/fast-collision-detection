@@ -155,9 +155,14 @@ __global__ void st_pack_insert_hash_kernel(
     const uint32_t* __restrict__ edges,
     StFaceGeo* __restrict__ faceGeo,
     StEdgeGeo* __restrict__ edgeGeo,
-    const uint32_t* __restrict__ doHashFlag
+    uint32_t* __restrict__ hashState   // [0] CFL refresh flag, [1] step of the last build, [2] its 1/cell (bits)
 ) {
     const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
+    const bool refresh = (u.doHash != 0u) || (hashState && hashState[0] != 0u);
+    if (gid == 0u && refresh && hashState) {
+        hashState[1] = u.detectCount;
+        hashState[2] = __float_as_uint(u.invHashCell);
+    }
     if (gid < u.edgeCount) {
         const uint32_t eo = gid * 2u;
         const uint32_t v0 = __ldg(edges + eo);
@@ -181,7 +186,7 @@ __global__ void st_pack_insert_hash_kernel(
     faceGeo[f].b = make_float4(b.x, b.y, b.z, __uint_as_float(lb));
     faceGeo[f].c = make_float4(c.x, c.y, c.z, __uint_as_float(lc));
 
-    if (u.doHash == 0u && (!doHashFlag || *doHashFlag == 0u)) return;
+    if (!refresh) return;
     const float inv3 = 1.0f / 3.0f;
     const float cx = (a.x + b.x + c.x) * inv3;
     const float cy = (a.y + b.y + c.y) * inv3;
@@ -642,6 +647,7 @@ __global__ void st_prop_ee_kernel(
             //    instead of discarding the discovery.
             const uint32_t candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
             const uint32_t eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
+            bool sentReverse = false;
             #pragma unroll
             for (uint32_t i = 0u; i < 8u; ++i) {
                 const uint32_t f = candFaces[i];
@@ -657,6 +663,7 @@ __global__ void st_prop_ee_kernel(
                 for (uint32_t k = 0u; k < 3u; ++k) {
                     const uint32_t fe = __ldg(faceEdges + feBase + k);
                     if (fe < e) {
+                        sentReverse = true;
                         atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e);
                     } else {
                         evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
@@ -664,27 +671,48 @@ __global__ void st_prop_ee_kernel(
                 }
             }
 
-            // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
-            //     hash is fresh and the list still has an open slot, try the edges of the faces in the
-            //     midpoint's bucket (the bucket st_pack_insert_hash files face centroids under).
-            if (effDoHash != 0u && worstD2 == trackR2) {
-                const float halfInvC = 0.5f * u.invHashCell;
-                const int32_t mx = static_cast<int32_t>(floorf((p0.x + p1.x) * halfInvC));
-                const int32_t my = static_cast<int32_t>(floorf((p0.y + p1.y) * halfInvC));
-                const int32_t mz = static_cast<int32_t>(floorf((p0.z + p1.z) * halfInvC));
-                const uint32_t h = hashCell3(mx, my, mz, u.hashMask);
-                uint32_t cnt = __ldg(faceHashCount + h);
-                if (cnt > HASH_SLOTS_VT) cnt = HASH_SLOTS_VT;
-                const uint32_t hBase = h * 8u;
-                for (uint32_t s = 0u; s < cnt; ++s) {
-                    const uint32_t feBase = __ldg(faceHashSlots + hBase + s) * 3u;
-                    #pragma unroll
-                    for (uint32_t k = 0u; k < 3u; ++k) {
-                        const uint32_t fe = __ldg(faceEdges + feBase + k);
-                        if (fe < e) {
-                            atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
-                        } else {
-                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+            // 3b) Spatial probe at the owner. The endpoints' VT lists can miss faces near the middle of
+            //     a long edge, and a discovery routed to a lower-ID owner only comes back through that
+            //     owner's 4-slot reverse buffer, where a competing hint can overwrite it. So while the
+            //     face hash is fresh, an edge probes its midpoint bucket (the bucket
+            //     st_pack_insert_hash files face centroids under) when its list has an open slot, when
+            //     it routed an endpoint discovery elsewhere, or when it is longer than the query
+            //     diameter. On the step right after a build, a long edge also probes its quarter points
+            //     in that table. Reverse hints are still sent only from an open-slot probe.
+            const bool openSlot = worstD2 == trackR2;
+            const bool longEdge = aLenSq > 4.0f * trackR2;
+            const bool freshProbe = effDoHash != 0u && (openSlot || sentReverse || longEdge);
+            const bool reuseProbe = effDoHash == 0u && longEdge && doHashFlag &&
+                                    u.detectCount - doHashFlag[1] == 1u && doHashFlag[2] != 0u;
+            if (freshProbe || reuseProbe) {
+                const float invC = reuseProbe ? __uint_as_float(doHashFlag[2]) : u.invHashCell;
+                const uint32_t probes = reuseProbe ? 2u : 1u;
+                uint32_t lastBucket = INVALID_ID;
+                for (uint32_t j = 0u; j < probes; ++j) {
+                    const float3 cellPos = reuseProbe
+                        ? f3_mul(f3_fma(d1, 0.25f + 0.5f * static_cast<float>(j), p0), invC)
+                        : f3_mul(f3_add(p0, p1), 0.5f * invC);
+                    const uint32_t h = hashCell3(
+                        static_cast<int32_t>(floorf(cellPos.x)),
+                        static_cast<int32_t>(floorf(cellPos.y)),
+                        static_cast<int32_t>(floorf(cellPos.z)), u.hashMask);
+                    if (h == lastBucket) continue;
+                    lastBucket = h;
+                    uint32_t cnt = __ldg(faceHashCount + h);
+                    if (cnt > HASH_SLOTS_VT) cnt = HASH_SLOTS_VT;
+                    const uint32_t hBase = h * 8u;
+                    for (uint32_t s = 0u; s < cnt; ++s) {
+                        const uint32_t feBase = __ldg(faceHashSlots + hBase + s) * 3u;
+                        #pragma unroll
+                        for (uint32_t k = 0u; k < 3u; ++k) {
+                            const uint32_t fe = __ldg(faceEdges + feBase + k);
+                            if (fe < e) {
+                                if (freshProbe && openSlot) {
+                                    atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
+                                }
+                            } else {
+                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                            }
                         }
                     }
                 }

@@ -241,7 +241,8 @@ public:
         d_eeRevB        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
         d_stPrevPos4    = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
         d_stCflFlag     = allocZeroDevice<uint32_t>(1);
-        d_stDoHashFlag  = allocZeroDevice<uint32_t>(1);
+        // [0] CFL refresh flag, [1] step of the last hash build, [2] that build's 1/cell (bits).
+        d_stDoHashFlag  = allocZeroDevice<uint32_t>(4);
 
         // BVH8 layout + component-aware spatial-median ordering
         uint32_t fTotalNodes = 1u, eTotalNodes = 1u;
@@ -453,7 +454,7 @@ public:
         cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream);
         cudaMemsetAsync(d_bvh8FastFlag, 0, sizeof(uint32_t), stream);
         cudaMemsetAsync(d_stCflFlag, 0, sizeof(uint32_t), stream);
-        cudaMemsetAsync(d_stDoHashFlag, 0, sizeof(uint32_t), stream);
+        cudaMemsetAsync(d_stDoHashFlag, 0, 4 * sizeof(uint32_t), stream);
         cudaStreamSynchronize(stream);
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;

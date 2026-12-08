@@ -29,7 +29,7 @@ struct StMetalParams {
 
 struct StCflIndirectParams {
     uint clearTg;
-    uint _pad0;
+    uint forgetBuild;   // also drop the record of the last hash build (hashing was switched off)
     uint _pad1;
     uint _pad2;
 };
@@ -211,6 +211,10 @@ kernel void st_cfl_prepare(
     uint fast = atomic_load_explicit(&cflFlag[0], memory_order_relaxed);
     atomic_store_explicit(&cflFlag[0], 0u, memory_order_relaxed);
     doHashFlag[0] = fast;
+    if (cflU.forgetBuild != 0u) {
+        doHashFlag[1] = 0u;
+        doHashFlag[2] = 0u;
+    }
     indirectArgs[0] = uint4(fast ? cflU.clearTg : 0u, 1u, 1u, 0u);
 }
 
@@ -252,9 +256,14 @@ kernel void st_pack_insert_hash(
     device const uint* edges [[buffer(5)]],
     device StFaceGeo* faceGeo [[buffer(6)]],
     device StEdgeGeo* edgeGeo [[buffer(7)]],
-    device const uint* doHashFlag [[buffer(8)]],
+    device uint* hashState [[buffer(8)]],   // [0] CFL refresh flag, [1] step of the last build, [2] its 1/cell (bits)
     uint gid [[thread_position_in_grid]]
 ) {
+    bool refresh = (u.doHash != 0u) || (hashState[0] != 0u);
+    if (gid == 0u && refresh) {
+        hashState[1] = u.detectCount;
+        hashState[2] = as_type<uint>(u.invCellSize);
+    }
     if (gid < u.edgeCount) {
         uint eo = gid * 2u;
         uint v0 = edges[eo], v1 = edges[eo + 1u];
@@ -276,7 +285,7 @@ kernel void st_pack_insert_hash(
         g.c = float4(c, as_type<float>(lc));
         faceGeo[f] = g;
 
-        if (u.doHash == 0u && doHashFlag[0] == 0u) return;
+        if (!refresh) return;
         float3 cent = (a + b + c) * (1.0f / 3.0f);
         int3 cell = int3(floor(cent * u.invCellSize));
         uint h = hashCell3(cell, u.hashMask);
@@ -699,6 +708,7 @@ kernel void st_prop_ee(
             //    instead of discarding the discovery.
             uint candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
             uint eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
+            bool sentReverse = false;
             for (uint i = 0u; i < 8u; i++) {
                 uint f = candFaces[i];
                 if (f == INVALID_ID) continue;
@@ -711,6 +721,7 @@ kernel void st_prop_ee(
                 for (uint k = 0u; k < 3u; k++) {
                     uint fe = faceEdges[feBase + k];
                     if (fe < e) {
+                        sentReverse = true;
                         atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
                     } else {
                         evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
@@ -718,21 +729,41 @@ kernel void st_prop_ee(
                 }
             }
 
-            // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
-            //     hash is fresh and the list still has an open slot, try the edges of the faces in the
-            //     midpoint's bucket (the bucket st_pack_insert_hash files face centroids under).
-            if (effDoHash != 0u && worstD2 == trackR2) {
-                float invC = u.invCellSize;
-                uint h = hashCell3(int3(floor((p0 + p1) * (0.5f * invC))), u.hashMask);
-                uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
-                for (uint s = 0u; s < cnt; s++) {
-                    uint feBase = faceHashSlots[h * 8u + s] * 3u;
-                    for (uint k = 0u; k < 3u; k++) {
-                        uint fe = faceEdges[feBase + k];
-                        if (fe < e) {
-                            atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e, memory_order_relaxed);
-                        } else {
-                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+            // 3b) Spatial probe at the owner. The endpoints' VT lists can miss faces near the middle of
+            //     a long edge, and a discovery routed to a lower-ID owner only comes back through that
+            //     owner's 4-slot reverse buffer, where a competing hint can overwrite it. So while the
+            //     face hash is fresh, an edge probes its midpoint bucket (the bucket
+            //     st_pack_insert_hash files face centroids under) when its list has an open slot, when
+            //     it routed an endpoint discovery elsewhere, or when it is longer than the query
+            //     diameter. On the step right after a build, a long edge also probes its quarter points
+            //     in that table. Reverse hints are still sent only from an open-slot probe.
+            bool openSlot = worstD2 == trackR2;
+            bool longEdge = aLenSq > 4.0f * trackR2;
+            bool freshProbe = effDoHash != 0u && (openSlot || sentReverse || longEdge);
+            bool reuseProbe = effDoHash == 0u && longEdge &&
+                              u.detectCount - doHashFlag[1] == 1u && doHashFlag[2] != 0u;
+            if (freshProbe || reuseProbe) {
+                float invC = reuseProbe ? as_type<float>(doHashFlag[2]) : u.invCellSize;
+                uint probes = reuseProbe ? 2u : 1u;
+                uint lastBucket = INVALID_ID;
+                for (uint j = 0u; j < probes; j++) {
+                    float3 cellPos = reuseProbe ? (p0 + (0.25f + 0.5f * float(j)) * d1) * invC
+                                                : (p0 + p1) * (0.5f * invC);
+                    uint h = hashCell3(int3(floor(cellPos)), u.hashMask);
+                    if (h == lastBucket) continue;
+                    lastBucket = h;
+                    uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
+                    for (uint s = 0u; s < cnt; s++) {
+                        uint feBase = faceHashSlots[h * 8u + s] * 3u;
+                        for (uint k = 0u; k < 3u; k++) {
+                            uint fe = faceEdges[feBase + k];
+                            if (fe < e) {
+                                if (freshProbe && openSlot) {
+                                    atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e, memory_order_relaxed);
+                                }
+                            } else {
+                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                            }
                         }
                     }
                 }
