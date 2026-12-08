@@ -203,7 +203,120 @@ func makeScenarios() -> [Scenario] {
         return out
     }
 
-    return [s1, s2, s3, s4, s5]
+    // S6: 32K Single-Layer Fold (high-res single-component self-fold & sharp crease test)
+    let (rFold32, fFold32) = makeSingleLayerCloth(gridN: 180, size: 0.6)
+    let s6 = Scenario(
+        name: "32K Single-Layer Fold",
+        restPos: rFold32, faces: fFold32, queryRadius: 0.0075, steps: 25, evalSteps: [15, 20, 24]
+    ) { step in
+        var out = rFold32
+        let t = Float(step) * dt
+        let vCnt = 180 * 180
+        let bendR: Float = 0.0022
+        let slide = 0.06 * sin(10.0 * t)
+        for v in 0..<vCnt {
+            let x = rFold32[v * 3]
+            let z = rFold32[v * 3 + 2]
+            if x < -bendR {
+                out[v * 3 + 0] = -x - bendR
+                out[v * 3 + 1] = 0.0
+            } else if x <= bendR {
+                let ang = ((x + bendR) / (2.0 * bendR)) * Float.pi
+                out[v * 3 + 0] = -sin(ang) * bendR
+                out[v * 3 + 1] = (1.0 - cos(ang)) * bendR
+            } else {
+                out[v * 3 + 0] = (x - bendR) + slide
+                out[v * 3 + 1] = 2.0 * bendR + 0.0018 * sin(14.0 * x + 16.0 * t) * cos(10.0 * z)
+            }
+            out[v * 3 + 2] = z
+        }
+        return out
+    }
+
+    // S7: 8K Tight Twist (multi-layer pleated wringing — dense bucket pileup & heavy EE scissoring)
+    let s7 = Scenario(
+        name: "8K Tight Twist",
+        restPos: rFold, faces: fFold, queryRadius: 0.0075, steps: 30, evalSteps: [18, 22, 26, 29]
+    ) { step in
+        var out = rFold
+        let t = Float(step) * dt
+        let vCnt = 90 * 90
+        let twistRate: Float = 14.0 * t // ramps up to ~1.4 rad twist across length
+        for v in 0..<vCnt {
+            let x = rFold[v * 3]       // [-0.3, 0.3]
+            let z = rFold[v * 3 + 2]   // [-0.3, 0.3]
+            // 4-pleat accordion folding in X so 4 layers stack ~3.8mm apart in Y
+            let u = (x + 0.3) / 0.15   // [0, 4]
+            let pleat = min(3, max(0, Int(floor(u))))
+            let frac = u - Float(pleat)
+            let localX = ((pleat & 1) == 0 ? (frac - 0.5) : (0.5 - frac)) * 0.14
+            let localY = (Float(pleat) - 1.5) * 0.0038 + 0.0012 * sin(20.0 * z + 15.0 * t)
+            // Twist around Z axis + gentle radial wringing pinch
+            let ang = twistRate * (z / 0.3)
+            let c = cos(ang), s = sin(ang)
+            let pinch = 1.0 - 0.18 * (1.0 - (z / 0.3) * (z / 0.3)) * min(1.0, t * 10.0)
+            let rx = (c * localX - s * localY) * pinch
+            let ry = (s * localX + c * localY) * pinch
+            out[v * 3 + 0] = rx
+            out[v * 3 + 1] = ry
+            out[v * 3 + 2] = z
+        }
+        return out
+    }
+
+    // S8: 8K Fast Flick (high relative speed v*dt > queryRadius — stresses temporal tracking & amortized BVH8)
+    let s8 = Scenario(
+        name: "8K Fast Flick",
+        restPos: r8, faces: f8, queryRadius: 0.0075, steps: 30, evalSteps: [15, 20, 25, 29]
+    ) { step in
+        var out = r8
+        let t = Float(step) * dt
+        let n = 64 * 64
+        for layer in 0..<2 {
+            let sign: Float = (layer == 0) ? 1.0 : -1.0
+            for idx in 0..<n {
+                let v = layer * n + idx
+                let x = r8[v * 3], z = r8[v * 3 + 2]
+                // Relative speed ~2.4 m/s -> 0.008m/substep (> 0.0075m queryRadius)
+                out[v * 3 + 0] = x + sign * 1.2 * t
+                out[v * 3 + 1] = r8[v * 3 + 1] + 0.0030 * sin(16.0 * x + 65.0 * t * sign) * cos(12.0 * z)
+                out[v * 3 + 2] = z + sign * 0.45 * sin(28.0 * t)
+            }
+        }
+        return out
+    }
+
+    // S9: Coarse X-Crossing (avgEdgeLen ~3.5x queryRadius, 45-deg rotated layers — stresses mid-edge EE discovery)
+    let (rCoarse, fCoarse) = makeTwoLayerCloth(gridN: 24, size: 0.6, gap: 0.0035)
+    let s9 = Scenario(
+        name: "Coarse X-Crossing",
+        restPos: rCoarse, faces: fCoarse, queryRadius: 0.0075, steps: 30, evalSteps: [15, 20, 25, 29]
+    ) { step in
+        var out = rCoarse
+        let t = Float(step) * dt
+        let n = 24 * 24
+        let c45: Float = 0.70710678, s45: Float = 0.70710678
+        for layer in 0..<2 {
+            for idx in 0..<n {
+                let v = layer * n + idx
+                let x = rCoarse[v * 3], z = rCoarse[v * 3 + 2]
+                if layer == 0 {
+                    out[v * 3 + 0] = x + 0.18 * t
+                    out[v * 3 + 1] = rCoarse[v * 3 + 1] + 0.0016 * sin(10.0 * x + 16.0 * t)
+                    out[v * 3 + 2] = z
+                } else {
+                    let rx = c45 * x - s45 * z
+                    let rz = s45 * x + c45 * z
+                    out[v * 3 + 0] = rx - 0.18 * t
+                    out[v * 3 + 1] = rCoarse[v * 3 + 1] + 0.0016 * cos(10.0 * rz - 16.0 * t)
+                    out[v * 3 + 2] = rz
+                }
+            }
+        }
+        return out
+    }
+
+    return [s1, s2, s3, s4, s5, s6, s7, s8, s9]
 }
 
 struct AlgoScore {
@@ -375,7 +488,7 @@ for sc in scenarios {
 }
 
 print("### Overall PR Summary (Copy-Paste into Your PR)")
-print("| Backend | Sum GPU ms (5 scenes) | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |")
+print("| Backend | Sum GPU ms (\(scenarios.count) scenes) | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |")
 print("|---|---:|---:|---:|---:|---:|---:|---|")
 
 var anyFail = false

@@ -19,20 +19,20 @@ cd fast-collision-detection
 bash scripts/score.sh
 ```
 
-Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift`) across **5 dynamic over-time trajectories** (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`), reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
+Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift`) across **9 dynamic over-time trajectories (Suite v2)** (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`), reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
 
-### Current Baseline Scoreboard (`Apple M5` — see [LEADERBOARD.md](LEADERBOARD.md))
+### Current Baseline Scoreboard — Suite v2 (`Apple M5`, 9 scenes — see [LEADERBOARD.md](LEADERBOARD.md))
 
-| Backend | Sum GPU ms (5 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
+| Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---:|---:|---:|---:|---:|---:|---|
-| `bvh8 (exact, s=1)` | **2.682 ms** | 97.3% | 92.2% | 96.8% | 87.5% | 0.32x | PASS |
-| `bvh8 (amort, s=2)` | **1.902 ms** | 96.9% | 89.6% | 95.5% | 88.2% | 0.59x | PASS |
-| `st-knn (hash s=2)` | **1.183 ms** | 96.3% | 92.6% | 95.1% | 86.2% | 0.34x | PASS |
-| `st-knn (hash s=1)` | **1.214 ms** | 96.9% | 92.5% | 96.4% | 86.4% | 0.34x | PASS |
+| `bvh8 (exact, s=1)` | **6.006 ms** | 98.4% | 91.7% | 97.5% | 86.1% | 0.29x | PASS |
+| `bvh8 (amort, s=2)` | **3.709 ms** | 95.5% | 90.1% | 94.4% | 87.5% | 0.49x | PASS |
+| `st-knn (hash s=2)` | **2.107 ms** | 91.6% | 90.3% | 89.9% | 85.6% | 0.29x | PASS |
+| `st-knn (hash s=1)` | **2.464 ms** | 95.7% | 93.3% | 94.1% | 88.4% | 0.30x | PASS |
 
-*Obvious open challenges right now:*
-- **ST-kNN hackers:** `st-knn (s=2)` now hits **`1.183 ms`** (**2.27× faster** than exact `bvh8`) with **`96.3% VT / 92.6% EE Crit`** (beating exact `bvh8` on EE!) — push it **under `0.90 ms`** while staying `PASS`, or lift `32K EE Top-4` (`63.9% → 85%+`)!
-- **BVH8 hackers:** Both `exact` and `amort` now `PASS`! Push `bvh8 (exact, s=1)` under `1.5 ms`, or bring `bvh8 (amort, s=2)` down near `st-knn` (`< 1.2 ms`) with lower bloat (`< 0.40x`)!
+*Obvious open challenges right now (Suite v2):*
+- **ST-kNN hackers:** `st-knn (s=2)` is **2.85× faster** than exact `bvh8` (`2.107 ms` vs `6.006 ms`), and `st-knn (s=1)` beats exact `bvh8` on EE (`93.3%` vs `91.7%`), **but** `32K Single-Layer Fold` VT drops to `69.3%` (`s=2`) / `78.7%` (`s=1`) and `8K Fast Flick` drops to `75.0%` on `s=2` — fix high-density fold bucket overflow & fast-motion tracking while staying under `2.0 ms`!
+- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under `3.5 ms`, or improve `bvh8 (amort, s=2)` on `8K Fast Flick` (`75.0%`) & `32K Shear` (`84.7%/75.6%`) via velocity-expanded bounds!
 
 ---
 
