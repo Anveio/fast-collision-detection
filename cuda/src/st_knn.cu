@@ -615,29 +615,38 @@ __global__ void st_prop_ee_kernel(
                 }
             }
 
-            // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
-            //     hash is fresh and the list still has an open slot, try the edges of the faces in the
-            //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
+            // 3b) Try the midpoint cell first. Opposing face centroids can fall just across a
+            // cell boundary, even when the edges cross at their middles. For edges longer than
+            // the search diameter, the midpoint lies beyond the reach of both endpoints.
+            // If still empty, try the neighboring cells in the same 2x2x2 stencil as the VT query.
             if (effDoHash != 0u && worstD2 == trackR2) {
-                const float halfInvC = 0.5f * u.invHashCell;
-                const int32_t mx = static_cast<int32_t>(floorf((p0.x + p1.x) * halfInvC));
-                const int32_t my = static_cast<int32_t>(floorf((p0.y + p1.y) * halfInvC));
-                const int32_t mz = static_cast<int32_t>(floorf((p0.z + p1.z) * halfInvC));
-                const uint32_t h = hashCell3(mx, my, mz, u.hashMask);
-                uint32_t cnt = __ldg(faceHashCount + h);
-                if (cnt > HASH_SLOTS_VT) cnt = HASH_SLOTS_VT;
-                const uint32_t hBase = h * 8u;
-                for (uint32_t s = 0u; s < cnt; ++s) {
-                    const uint32_t feBase = __ldg(faceHashSlots + hBase + s) * 3u;
-                    #pragma unroll
-                    for (uint32_t k = 0u; k < 3u; ++k) {
-                        const uint32_t fe = __ldg(faceEdges + feBase + k);
-                        if (fe < e) {
-                            eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)] = e;
-                        } else {
-                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                const float3 midpoint = f3_mul(f3_add(p0, p1), 0.5f * u.invHashCell);
+                const int32_t mx = static_cast<int32_t>(floorf(midpoint.x));
+                const int32_t my = static_cast<int32_t>(floorf(midpoint.y));
+                const int32_t mz = static_cast<int32_t>(floorf(midpoint.z));
+                const int32_t dx = midpoint.x - mx >= 0.5f ? 1 : -1;
+                const int32_t dy = midpoint.y - my >= 0.5f ? 1 : -1;
+                const int32_t dz = midpoint.z - mz >= 0.5f ? 1 : -1;
+                for (uint32_t probe = 0u; probe < 8u; ++probe) {
+                    const uint32_t h = hashCell3(mx + ((probe & 1u) ? dx : 0),
+                                                 my + ((probe & 2u) ? dy : 0),
+                                                 mz + ((probe & 4u) ? dz : 0), u.hashMask);
+                    uint32_t cnt = __ldg(faceHashCount + h);
+                    if (cnt > HASH_SLOTS_VT) cnt = HASH_SLOTS_VT;
+                    const uint32_t hBase = h * 8u;
+                    for (uint32_t s = 0u; s < cnt; ++s) {
+                        const uint32_t feBase = __ldg(faceHashSlots + hBase + s) * 3u;
+                        #pragma unroll
+                        for (uint32_t k = 0u; k < 3u; ++k) {
+                            const uint32_t fe = __ldg(faceEdges + feBase + k);
+                            if (fe < e) {
+                                eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)] = e;
+                            } else {
+                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                            }
                         }
                     }
+                    if (bestId[0] != INVALID_ID || aLenSq <= 4.0f * trackR2) break;
                 }
             }
 

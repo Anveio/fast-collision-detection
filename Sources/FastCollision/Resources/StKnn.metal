@@ -672,23 +672,32 @@ kernel void st_prop_ee(
                 }
             }
 
-            // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
-            //     hash is fresh and the list still has an open slot, try the edges of the faces in the
-            //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
+            // 3b) Try the midpoint cell first. Opposing face centroids can fall just across a
+            // cell boundary, even when the edges cross at their middles. For edges longer than
+            // the search diameter, the midpoint lies beyond the reach of both endpoints.
+            // If still empty, try the neighboring cells in the same 2x2x2 stencil as the VT query.
             if (effDoHash != 0u && worstD2 == trackR2) {
-                float invC = u.invCellSize;
-                uint h = hashCell3(int3(floor((p0 + p1) * (0.5f * invC))), u.hashMask);
-                uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
-                for (uint s = 0u; s < cnt; s++) {
-                    uint feBase = faceHashSlots[h * 8u + s] * 3u;
-                    for (uint k = 0u; k < 3u; k++) {
-                        uint fe = faceEdges[feBase + k];
-                        if (fe < e) {
-                            atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e, memory_order_relaxed);
-                        } else {
-                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                float3 midpoint = (p0 + p1) * (0.5f * u.invCellSize);
+                int3 home = int3(floor(midpoint));
+                int3 towardFace = select(int3(-1), int3(1), midpoint - float3(home) >= 0.5f);
+                for (uint probe = 0u; probe < 8u; ++probe) {
+                    int3 cell = home + int3((probe & 1u) ? towardFace.x : 0,
+                                            (probe & 2u) ? towardFace.y : 0,
+                                            (probe & 4u) ? towardFace.z : 0);
+                    uint h = hashCell3(cell, u.hashMask);
+                    uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
+                    for (uint s = 0u; s < cnt; s++) {
+                        uint feBase = faceHashSlots[h * 8u + s] * 3u;
+                        for (uint k = 0u; k < 3u; k++) {
+                            uint fe = faceEdges[feBase + k];
+                            if (fe < e) {
+                                atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e, memory_order_relaxed);
+                            } else {
+                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                            }
                         }
                     }
+                    if (bestId[0] != INVALID_ID || aLenSq <= 4.0f * trackR2) break;
                 }
             }
 
