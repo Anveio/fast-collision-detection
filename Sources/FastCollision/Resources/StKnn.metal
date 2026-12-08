@@ -173,7 +173,7 @@ kernel void st_insert_hash(
     device uint* faceHashSlots [[buffer(4)]],
     uint gid [[thread_position_in_grid]]
 ) {
-    float invC = 1.0f / (u.queryRadius * 1.72f);
+    float invC = u.invCellSize;
     if (gid < u.faceCount) {
         uint f = gid + ((u.detectCount * 4099u) % u.faceCount);
         if (f >= u.faceCount) f -= u.faceCount;
@@ -306,7 +306,7 @@ kernel void st_prop_vt(
 
             // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3!
             if (u.doHash != 0u) {
-                float invC = 1.0f / (u.queryRadius * 1.72f);
+                float invC = u.invCellSize;
                 int3 c0 = int3(floor(p * invC - 0.5f));
                 for (int dz = 0; dz <= 1; dz++) {
                     for (int dy = 0; dy <= 1; dy++) {
@@ -514,7 +514,7 @@ kernel void st_prop_ee(
             //     hash is fresh and the list still has an open slot, try the edges of the faces in the
             //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
             if (u.doHash != 0u && worstD2 == trackR2) {
-                float invC = 1.0f / (u.queryRadius * 1.72f);
+                float invC = u.invCellSize;
                 uint h = hashCell3(int3(floor((p0 + p1) * (0.5f * invC))), u.hashMask);
                 uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
                 for (uint s = 0u; s < cnt; s++) {

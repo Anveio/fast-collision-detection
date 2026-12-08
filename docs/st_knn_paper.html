@@ -483,7 +483,7 @@
         </tr>
         <tr>
           <td><strong>Lossy spatial probe / VT-derived EE</strong></td>
-          <td>VT: direct-slot <span class="mono">2&times;2&times;2</span> face hash (<span class="mono">16K&ndash;131K</span> buckets, cell <span class="mono">1.72r</span>, <span class="mono">8</span> slots, rotating overflow). EE: <strong>zero edge hash</strong> &mdash; tests the 3 edges of each unique face in <span class="mono">vtCandOut[u0] &cup; vtCandOut[u1]</span> via <span class="mono">faceEdges[F&times;3]</span></td>
+          <td>VT: direct-slot <span class="mono">2&times;2&times;2</span> face hash (<span class="mono">16K&ndash;131K</span> buckets, cell <span class="mono">max(1.72r, mean edge)</span>, <span class="mono">8</span> slots, rotating overflow). EE: <strong>zero edge hash</strong> &mdash; tests the 3 edges of each unique face in <span class="mono">vtCandOut[u0] &cup; vtCandOut[u1]</span> via <span class="mono">faceEdges[F&times;3]</span></td>
           <td>VT hash on even substeps (<span class="mono">doHash=1</span>); VT-derived EE runs every substep</td>
         </tr>
         <tr>
