@@ -188,10 +188,12 @@ __device__ __forceinline__ void bvh8PackNode(
 }
 
 // ---------- Kernel 1: 512 threads/block builds L0 (64) + L1 (8) + L2 (1) + packs pos4 ----------
+template <bool SWEPT>
 __global__ void bvh8_refit_both_bottom_kernel(
     Bvh8CudaParams faceU,
     Bvh8CudaParams edgeU,
     const float* __restrict__ pos,
+    const float4* __restrict__ prevPos4,
     const uint4* __restrict__ faceVertsOrdered,
     const uint4* __restrict__ edgeVertsOrdered,
     Bvh8Node* __restrict__ faceNodes,
@@ -199,11 +201,15 @@ __global__ void bvh8_refit_both_bottom_kernel(
     BvhBounds* __restrict__ faceScratchOut,
     BvhBounds* __restrict__ edgeScratchOut,
     float4* __restrict__ pos4Out,
+    float4* __restrict__ predPos4Out,
+    uint32_t* __restrict__ fastFlag,
     uint32_t* __restrict__ pairCounts
 ) {
+    const bool isSecondPass = (faceU.predictScale < 0.0f);
+    if (isSecondPass && fastFlag && (*fastFlag == 0u)) return;
     const uint32_t tgId = blockIdx.x;
     const uint32_t lid = threadIdx.x;
-    if (tgId == 0u && lid == 0u) {
+    if (!isSecondPass && tgId == 0u && lid == 0u) {
         pairCounts[0] = 0u;
         pairCounts[1] = 0u;
     }
@@ -215,7 +221,27 @@ __global__ void bvh8_refit_both_bottom_kernel(
         const uint32_t v = (tgId - fTg - eTg) * 512u + lid;
         if (v < faceU.vertexCount) {
             const uint32_t o = v * 3u;
-            pos4Out[v] = make_float4(__ldg(pos + o), __ldg(pos + o + 1u), __ldg(pos + o + 2u), 0.0f);
+            const float3 p = make_float3(__ldg(pos + o), __ldg(pos + o + 1u), __ldg(pos + o + 2u));
+            if (!isSecondPass) {
+                pos4Out[v] = make_float4(p.x, p.y, p.z, 0.0f);
+            }
+            if constexpr (SWEPT) {
+                const float pScale = fabsf(faceU.predictScale);
+                if (pScale > 0.0f) {
+                    const float4 prev = __ldg(prevPos4 + v);
+                    const float3 dv = f3_sub(p, make_float3(prev.x, prev.y, prev.z));
+                    const float3 pEval = f3_fma(dv, pScale, p);
+                    predPos4Out[v] = make_float4(pEval.x, pEval.y, pEval.z, 0.0f);
+                    if (!isSecondPass && fastFlag) {
+                        const float3 dpFull = f3_mul(dv, 2.0f * pScale);
+                        if (f3_dot(dpFull, dpFull) > 0.25f * faceU.queryRadiusSq) {
+                            atomicExch(fastFlag, 1u);
+                        }
+                    }
+                } else {
+                    predPos4Out[v] = make_float4(p.x, p.y, p.z, 0.0f);
+                }
+            }
         }
         return;
     }
@@ -239,15 +265,35 @@ __global__ void bvh8_refit_both_bottom_kernel(
     if (idx < u.primCount) {
         if (isFace) {
             const uint4 fv = __ldg(faceVertsOrdered + idx);
-            const float3 a = readV3(pos, fv.x);
-            const float3 b = readV3(pos, fv.y);
-            const float3 c = readV3(pos, fv.z);
+            float3 a = readV3(pos, fv.x);
+            float3 b = readV3(pos, fv.y);
+            float3 c = readV3(pos, fv.z);
+            if constexpr (SWEPT) {
+                const float pScale = fabsf(u.predictScale);
+                if (pScale > 0.0f) {
+                    const float4 pa = __ldg(prevPos4 + fv.x);
+                    const float4 pb = __ldg(prevPos4 + fv.y);
+                    const float4 pc = __ldg(prevPos4 + fv.z);
+                    a = f3_fma(f3_sub(a, make_float3(pa.x, pa.y, pa.z)), pScale, a);
+                    b = f3_fma(f3_sub(b, make_float3(pb.x, pb.y, pb.z)), pScale, b);
+                    c = f3_fma(f3_sub(c, make_float3(pc.x, pc.y, pc.z)), pScale, c);
+                }
+            }
             lo = f3_min(a, f3_min(b, c));
             hi = f3_max(a, f3_max(b, c));
         } else {
             const uint4 ev = __ldg(edgeVertsOrdered + idx);
-            const float3 a = readV3(pos, ev.x);
-            const float3 b = readV3(pos, ev.y);
+            float3 a = readV3(pos, ev.x);
+            float3 b = readV3(pos, ev.y);
+            if constexpr (SWEPT) {
+                const float pScale = fabsf(u.predictScale);
+                if (pScale > 0.0f) {
+                    const float4 pa = __ldg(prevPos4 + ev.x);
+                    const float4 pb = __ldg(prevPos4 + ev.y);
+                    a = f3_fma(f3_sub(a, make_float3(pa.x, pa.y, pa.z)), pScale, a);
+                    b = f3_fma(f3_sub(b, make_float3(pb.x, pb.y, pb.z)), pScale, b);
+                }
+            }
             lo = f3_min(a, b);
             hi = f3_max(a, b);
         }
@@ -300,8 +346,10 @@ __global__ void bvh8_refit_both_upper_kernel(
     Bvh8Node* __restrict__ faceNodes,
     Bvh8Node* __restrict__ edgeNodes,
     BvhBounds* __restrict__ faceScratchOut,
-    BvhBounds* __restrict__ edgeScratchOut
+    BvhBounds* __restrict__ edgeScratchOut,
+    const uint32_t* __restrict__ fastFlag
 ) {
+    if (fastFlag && (*fastFlag == 0u)) return;
     const uint32_t tgId = blockIdx.x;
     const uint32_t lid = threadIdx.x;
 
@@ -428,8 +476,10 @@ __global__ void bvh8_query_both_kernel(
     uint32_t* __restrict__ vtPairF,
     uint32_t* __restrict__ eePair0,
     uint32_t* __restrict__ eePair1,
-    const uint4* __restrict__ vertAdj8
+    const uint4* __restrict__ vertAdj8,
+    const uint32_t* __restrict__ fastFlag
 ) {
+    if (fastFlag && (*fastFlag == 0u)) return;
     const uint32_t tgId = blockIdx.x;
     const uint32_t lid = threadIdx.x;
     const uint32_t tgSize = blockDim.x;
@@ -697,12 +747,19 @@ __global__ void bvh8_query_both_kernel(
     }
 }
 
+__global__ void bvh8_clear_fast_flag_kernel(uint32_t* __restrict__ fastFlag) {
+    if (fastFlag) *fastFlag = 0u;
+}
+
 cudaError_t launchBvh8(
     const Bvh8CudaParams& faceU,
     const Bvh8CudaParams& edgeU,
     int bvhTopK,
     const float* d_pos,
+    const float4* d_prevPos4,
     float4* d_pos4,
+    float4* d_predPos4,
+    uint32_t* d_fastFlag,
     const uint32_t* d_vertOrder,
     const uint4* d_faceVertsOrdered,
     const uint4* d_edgeVertsOrdered,
@@ -723,11 +780,20 @@ cudaError_t launchBvh8(
     const uint32_t fTg = (faceU.primCount + 511u) / 512u;
     const uint32_t eTg = (edgeU.primCount + 511u) / 512u;
     const uint32_t vTg = (faceU.vertexCount + 511u) / 512u;
-    bvh8_refit_both_bottom_kernel<<<fTg + eTg + vTg, 512, 0, stream>>>(
-        faceU, edgeU, d_pos, d_faceVertsOrdered, d_edgeVertsOrdered,
-        d_faceNodes, d_edgeNodes, d_faceScratchA, d_edgeScratchA,
-        d_pos4, d_pairCounts
-    );
+    const bool swept = (faceU.predictScale > 0.0f);
+    if (swept) {
+        bvh8_refit_both_bottom_kernel<true><<<fTg + eTg + vTg, 512, 0, stream>>>(
+            faceU, edgeU, d_pos, d_prevPos4, d_faceVertsOrdered, d_edgeVertsOrdered,
+            d_faceNodes, d_edgeNodes, d_faceScratchA, d_edgeScratchA,
+            d_pos4, d_predPos4, d_fastFlag, d_pairCounts
+        );
+    } else {
+        bvh8_refit_both_bottom_kernel<false><<<fTg + eTg + vTg, 512, 0, stream>>>(
+            faceU, edgeU, d_pos, d_prevPos4, d_faceVertsOrdered, d_edgeVertsOrdered,
+            d_faceNodes, d_edgeNodes, d_faceScratchA, d_edgeScratchA,
+            d_pos4, d_predPos4, nullptr, d_pairCounts
+        );
+    }
 
     uint32_t startLvl = 3u;
     bool useAAsInput = true;
@@ -743,7 +809,8 @@ cudaError_t launchBvh8(
             useAAsInput ? d_edgeScratchA : d_edgeScratchB,
             d_faceNodes, d_edgeNodes,
             useAAsInput ? d_faceScratchB : d_faceScratchA,
-            useAAsInput ? d_edgeScratchB : d_edgeScratchA
+            useAAsInput ? d_edgeScratchB : d_edgeScratchA,
+            nullptr
         );
         startLvl += 3u;
         useAAsInput = !useAAsInput;
@@ -754,23 +821,73 @@ cudaError_t launchBvh8(
     const uint32_t eeTgCount = (edgeU.primCount + qTgSize - 1u) / qTgSize;
     const uint32_t totalBlocks = vtTgCount + eeTgCount;
 
-    #define LAUNCH_BVH8_Q(K) \
+    const float4* queryPos4 = swept ? d_predPos4 : d_pos4;
+    #define LAUNCH_BVH8_Q(K, QP, FF) \
         bvh8_query_both_kernel<K><<<totalBlocks, qTgSize, 0, stream>>>( \
-            faceU, edgeU, vtTgCount, d_pos4, d_vertOrder, \
+            faceU, edgeU, vtTgCount, QP, d_vertOrder, \
             d_faceVertsOrdered, d_edgeVertsOrdered, d_faceNodes, d_edgeNodes, \
-            d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8)
+            d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF)
 
     switch (bvhTopK) {
-        case 4:  LAUNCH_BVH8_Q(4);  break;
-        case 8:  LAUNCH_BVH8_Q(8);  break;
-        case 12: LAUNCH_BVH8_Q(12); break;
-        case 16: LAUNCH_BVH8_Q(16); break;
+        case 4:  LAUNCH_BVH8_Q(4, queryPos4, nullptr);  break;
+        case 8:  LAUNCH_BVH8_Q(8, queryPos4, nullptr);  break;
+        case 12: LAUNCH_BVH8_Q(12, queryPos4, nullptr); break;
+        case 16: LAUNCH_BVH8_Q(16, queryPos4, nullptr); break;
         default:
-            if (bvhTopK <= 4)       { LAUNCH_BVH8_Q(4); }
-            else if (bvhTopK <= 8)  { LAUNCH_BVH8_Q(8); }
-            else if (bvhTopK <= 12) { LAUNCH_BVH8_Q(12); }
-            else                    { LAUNCH_BVH8_Q(16); }
+            if (bvhTopK <= 4)       { LAUNCH_BVH8_Q(4, queryPos4, nullptr); }
+            else if (bvhTopK <= 8)  { LAUNCH_BVH8_Q(8, queryPos4, nullptr); }
+            else if (bvhTopK <= 12) { LAUNCH_BVH8_Q(12, queryPos4, nullptr); }
+            else                    { LAUNCH_BVH8_Q(16, queryPos4, nullptr); }
             break;
+    }
+
+    if (swept) {
+        Bvh8CudaParams faceU2 = faceU;
+        Bvh8CudaParams edgeU2 = edgeU;
+        faceU2.predictScale = -2.0f * faceU.predictScale;
+        edgeU2.predictScale = -2.0f * edgeU.predictScale;
+
+        bvh8_refit_both_bottom_kernel<true><<<fTg + eTg + vTg, 512, 0, stream>>>(
+            faceU2, edgeU2, d_pos, d_prevPos4, d_faceVertsOrdered, d_edgeVertsOrdered,
+            d_faceNodes, d_edgeNodes, d_faceScratchA, d_edgeScratchA,
+            d_pos4, d_predPos4, d_fastFlag, d_pairCounts
+        );
+
+        startLvl = 3u;
+        useAAsInput = true;
+        while (startLvl < faceU2.numLevels || startLvl < edgeU2.numLevels) {
+            const uint32_t fIn = (startLvl < faceU2.numLevels) ? faceU2.levelCount[startLvl - 1u] : 0u;
+            const uint32_t eIn = (startLvl < edgeU2.numLevels) ? edgeU2.levelCount[startLvl - 1u] : 0u;
+            const uint32_t fUpTg = (fIn > 0u) ? ((fIn + 511u) / 512u) : 0u;
+            const uint32_t eUpTg = (eIn > 0u) ? ((eIn + 511u) / 512u) : 0u;
+            Bvh8UpperParams up{ startLvl, fIn, eIn, fUpTg };
+            bvh8_refit_both_upper_kernel<<<fUpTg + eUpTg, 512, 0, stream>>>(
+                faceU2, edgeU2, up,
+                useAAsInput ? d_faceScratchA : d_faceScratchB,
+                useAAsInput ? d_edgeScratchA : d_edgeScratchB,
+                d_faceNodes, d_edgeNodes,
+                useAAsInput ? d_faceScratchB : d_faceScratchA,
+                useAAsInput ? d_edgeScratchB : d_edgeScratchA,
+                d_fastFlag
+            );
+            startLvl += 3u;
+            useAAsInput = !useAAsInput;
+        }
+
+        switch (bvhTopK) {
+            case 4:  LAUNCH_BVH8_Q(4, d_predPos4, d_fastFlag);  break;
+            case 8:  LAUNCH_BVH8_Q(8, d_predPos4, d_fastFlag);  break;
+            case 12: LAUNCH_BVH8_Q(12, d_predPos4, d_fastFlag); break;
+            case 16: LAUNCH_BVH8_Q(16, d_predPos4, d_fastFlag); break;
+            default:
+                if (bvhTopK <= 4)       { LAUNCH_BVH8_Q(4, d_predPos4, d_fastFlag); }
+                else if (bvhTopK <= 8)  { LAUNCH_BVH8_Q(8, d_predPos4, d_fastFlag); }
+                else if (bvhTopK <= 12) { LAUNCH_BVH8_Q(12, d_predPos4, d_fastFlag); }
+                else                    { LAUNCH_BVH8_Q(16, d_predPos4, d_fastFlag); }
+                break;
+        }
+
+        bvh8_clear_fast_flag_kernel<<<1, 1, 0, stream>>>(d_fastFlag);
     }
     #undef LAUNCH_BVH8_Q
 

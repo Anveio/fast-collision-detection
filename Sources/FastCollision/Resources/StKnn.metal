@@ -23,7 +23,14 @@ struct StMetalParams {
     uint facePatchCount;
     uint enablePatchCull;
     float invCellSizeE;
-    uint doHash;            // 1 = rebuild lossy direct-slot hash + sample, 0 = 100% hash-free ST-Prop
+    uint doHash;            // 0 = off-hash (check doHashFlag), 1 = hash (stride=1), 2 = hash + save prevPos (stride>1)
+};
+
+struct StCflIndirectParams {
+    uint clearTg;
+    uint insertTg;
+    uint _pad0;
+    uint _pad1;
 };
 
 struct PatchWorldData {
@@ -157,18 +164,53 @@ kernel void st_patch_cull(
     atomic_fetch_add_explicit(&activePatchCount[0], 1u, memory_order_relaxed);
 }
 
-// ---------- Kernel 1: Clear pair counters + direct-slot hash counts (when doHash != 0) ----------
+// ---------- Kernel 0a/0b: CFL Motion Check + Indirect Hash Trigger (when hashStride > 1 & off-hash) ----------
+kernel void st_cfl_check(
+    constant StMetalParams& u [[buffer(0)]],
+    device const float* pos [[buffer(1)]],
+    device const float4* prevPos4 [[buffer(2)]],
+    device atomic_uint* cflFlag [[buffer(3)]],
+    device atomic_uint* pairCounts [[buffer(4)]],
+    uint v [[thread_position_in_grid]]
+) {
+    if (v == 0u) {
+        atomic_store_explicit(&pairCounts[0], 0u, memory_order_relaxed);
+        atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
+    }
+    if (v >= u.vertexCount) return;
+    float3 p = readV3(pos, v);
+    float3 dp = p - prevPos4[v].xyz;
+    if (dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius) {
+        atomic_store_explicit(&cflFlag[0], 1u, memory_order_relaxed);
+    }
+}
+
+kernel void st_cfl_prepare(
+    constant StCflIndirectParams& cflU [[buffer(0)]],
+    device atomic_uint* cflFlag [[buffer(1)]],
+    device uint* doHashFlag [[buffer(2)]],
+    device uint4* indirectArgs [[buffer(3)]]
+) {
+    uint fast = atomic_load_explicit(&cflFlag[0], memory_order_relaxed);
+    atomic_store_explicit(&cflFlag[0], 0u, memory_order_relaxed);
+    doHashFlag[0] = fast;
+    indirectArgs[0] = uint4(fast ? cflU.clearTg : 0u, 1u, 1u, 0u);
+    indirectArgs[1] = uint4(fast ? cflU.insertTg : 0u, 1u, 1u, 0u);
+}
+
+// ---------- Kernel 1: Clear pair counters + direct-slot hash counts (when effDoHash != 0) ----------
 kernel void st_clear_hash(
     constant StMetalParams& u [[buffer(0)]],
     device uint* faceHashCount [[buffer(1)]],
     device atomic_uint* pairCounts [[buffer(2)]],
+    device const uint* doHashFlag [[buffer(3)]],
     uint gid [[thread_position_in_grid]]
 ) {
     if (gid == 0u) {
         atomic_store_explicit(&pairCounts[0], 0u, memory_order_relaxed);
         atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
     }
-    if (u.doHash == 0u) return;
+    if (u.doHash == 0u && doHashFlag[0] == 0u) return;
     uint idx = gid * 4u;
     if (idx + 3u < u.hashBuckets) {
         *(device uint4*)(faceHashCount + idx) = uint4(0u);
@@ -282,6 +324,8 @@ kernel void st_prop_vt(
     device atomic_uint* pairCounts [[buffer(9)]],
     device uint* vtPairV [[buffer(10)]],
     device uint* vtPairF [[buffer(11)]],
+    device float4* prevPos4 [[buffer(12)]],
+    device const uint* doHashFlag [[buffer(13)]],
     uint v [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
@@ -289,6 +333,7 @@ kernel void st_prop_vt(
     uint emitCnt = 0u;
 
     if (v < u.vertexCount) {
+        uint effDoHash = (u.doHash != 0u) ? 1u : doHashFlag[0];
         uint4 own = ((device const uint4*)vtCandIn)[v];
         uint gBase = v * 8u;
         uint ring6[6];
@@ -301,10 +346,13 @@ kernel void st_prop_vt(
             nbr0[k] = c0;
             if (c0 != INVALID_ID) hasSeed = true;
         }
-        if (u.doHash == 0u && !hasSeed) {
+        if (effDoHash == 0u && !hasSeed) {
             ((device uint4*)vtCandOut)[v] = uint4(INVALID_ID);
         } else {
             float3 p = readV3(pos, v);
+            if (u.doHash == 2u || (u.doHash == 0u && effDoHash != 0u)) {
+                prevPos4[v] = float4(p, 0.0f);
+            }
             float trackR2 = u.queryRadius * u.queryRadius;
 
             uint bestId[CAND_K];
@@ -329,8 +377,8 @@ kernel void st_prop_vt(
                 }
             }
 
-            // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3!
-            if (u.doHash != 0u) {
+            // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3 unless CFL triggers!
+            if (effDoHash != 0u) {
                 float invC = u.invCellSize;
                 int3 c0 = int3(floor(p * invC - 0.5f));
                 for (int dz = 0; dz <= 1; dz++) {
@@ -450,6 +498,7 @@ kernel void st_prop_ee(
     device const uint* vertGraph8 [[buffer(11)]],
     device const uint* faceHashCount [[buffer(12)]],
     device const uint* faceHashSlots [[buffer(13)]],
+    device const uint* doHashFlag [[buffer(14)]],
     uint e [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
@@ -457,6 +506,7 @@ kernel void st_prop_ee(
     uint emitCnt = 0u;
 
     if (e < u.edgeCount) {
+        uint effDoHash = (u.doHash != 0u) ? 1u : doHashFlag[0];
         uint eo = e * 2u;
         uint u0 = edges[eo];
         uint u1 = edges[eo + 1u];
@@ -477,7 +527,7 @@ kernel void st_prop_ee(
         }
 
         // On hash steps an edge with no seeds still runs: step 3b below can find it a first candidate.
-        if (!hasSeed && u.doHash == 0u) {
+        if (!hasSeed && effDoHash == 0u) {
             ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
         } else {
             float3 p0 = readV3(pos, u0);
@@ -538,7 +588,7 @@ kernel void st_prop_ee(
             // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
             //     hash is fresh and the list still has an open slot, try the edges of the faces in the
             //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
-            if (u.doHash != 0u && worstD2 == trackR2) {
+            if (effDoHash != 0u && worstD2 == trackR2) {
                 float invC = u.invCellSize;
                 uint h = hashCell3(int3(floor((p0 + p1) * (0.5f * invC))), u.hashMask);
                 uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);

@@ -778,6 +778,10 @@ inline half3 bvh4RoundUpHalf3(float3 v) {
 #define BVH8_TOP_K 4
 #endif
 
+#ifndef BVH8_SWEPT
+#define BVH8_SWEPT 0
+#endif
+
 inline uint bvh8WorstIdx(thread const float* d) {
 #if BVH8_TOP_K == 4
     uint w0 = (d[1] > d[0]) ? 1u : 0u;
@@ -806,8 +810,16 @@ struct Bvh8Params {
     uint maxPairs;
     float queryRadius;
     float queryRadiusSq;
+    float predictScale;
     uint levelOffset[8];
     uint levelCount[8];
+};
+
+struct Bvh8CflIndirectParams {
+    uint bottomTg;
+    uint upper0Tg;
+    uint upper1Tg;
+    uint queryTg;
 };
 
 inline void bvh8PackNodeP(device Bvh8Node& dst, threadgroup const packed_float3* lo, threadgroup const packed_float3* hi, uint base, thread float3& outLo, thread float3& outHi) {
@@ -852,10 +864,14 @@ kernel void bvh8_refit_both_bottom(
     device BvhBounds* edgeScratchOut [[buffer(8)]],
     device float4* pos4Out [[buffer(9)]],
     device atomic_uint* pairCounts [[buffer(10)]],
+    device const float4* prevPos4 [[buffer(11)]],
+    device float4* predPos4Out [[buffer(12)]],
+    device atomic_uint* fastFlag [[buffer(13)]],
     uint tgId [[threadgroup_position_in_grid]],
     uint lid [[thread_index_in_threadgroup]]
 ) {
-    if (tgId == 0u && lid == 0u) {
+    bool isSecondPass = (faceU.predictScale < 0.0f);
+    if (!isSecondPass && tgId == 0u && lid == 0u) {
         atomic_store_explicit(&pairCounts[0], 0u, memory_order_relaxed);
         atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
     }
@@ -867,7 +883,25 @@ kernel void bvh8_refit_both_bottom(
         uint v = (tgId - fTg - eTg) * 512u + lid;
         if (v < faceU.vertexCount) {
             uint o = v * 3u;
-            pos4Out[v] = float4(pos[o], pos[o + 1u], pos[o + 2u], 0.0f);
+            float3 p = float3(pos[o], pos[o + 1u], pos[o + 2u]);
+            if (!isSecondPass) {
+                pos4Out[v] = float4(p, 0.0f);
+            }
+#if BVH8_SWEPT
+            float pScale = abs(faceU.predictScale);
+            if (pScale > 0.0f) {
+                float3 dv = p - prevPos4[v].xyz;
+                predPos4Out[v] = float4(p + dv * pScale, 0.0f);
+                if (!isSecondPass) {
+                    float3 dpFull = dv * (2.0f * pScale);
+                    if (dot(dpFull, dpFull) > 0.25f * faceU.queryRadiusSq) {
+                        atomic_store_explicit(&fastFlag[0], 1u, memory_order_relaxed);
+                    }
+                }
+            } else {
+                predPos4Out[v] = float4(p, 0.0f);
+            }
+#endif
         }
         return;
     }
@@ -893,12 +927,27 @@ kernel void bvh8_refit_both_bottom(
             float3 a = bvhReadV3(pos, fv.x);
             float3 b = bvhReadV3(pos, fv.y);
             float3 c = bvhReadV3(pos, fv.z);
+#if BVH8_SWEPT
+            float pScale = abs(u.predictScale);
+            if (pScale > 0.0f) {
+                a += (a - prevPos4[fv.x].xyz) * pScale;
+                b += (b - prevPos4[fv.y].xyz) * pScale;
+                c += (c - prevPos4[fv.z].xyz) * pScale;
+            }
+#endif
             lo = min(a, min(b, c));
             hi = max(a, max(b, c));
         } else {
             uint4 ev = edgeVertsOrdered[idx];
             float3 a = bvhReadV3(pos, ev.x);
             float3 b = bvhReadV3(pos, ev.y);
+#if BVH8_SWEPT
+            float pScale = abs(u.predictScale);
+            if (pScale > 0.0f) {
+                a += (a - prevPos4[ev.x].xyz) * pScale;
+                b += (b - prevPos4[ev.y].xyz) * pScale;
+            }
+#endif
             lo = min(a, b);
             hi = max(a, b);
         }
@@ -1012,6 +1061,19 @@ kernel void bvh8_refit_both_upper(
             scratchOut[localTg].hi = rHi;
         }
     }
+}
+
+kernel void bvh8_prepare_cfl_indirect(
+    constant Bvh8CflIndirectParams& cflU [[buffer(0)]],
+    device atomic_uint* fastFlag [[buffer(1)]],
+    device uint4* indirectArgs [[buffer(2)]]
+) {
+    uint fast = atomic_load_explicit(&fastFlag[0], memory_order_relaxed);
+    atomic_store_explicit(&fastFlag[0], 0u, memory_order_relaxed);
+    indirectArgs[0] = uint4(fast ? cflU.bottomTg : 0u, 1u, 1u, 0u);
+    indirectArgs[1] = uint4(fast ? cflU.upper0Tg : 0u, 1u, 1u, 0u);
+    indirectArgs[2] = uint4(fast ? cflU.upper1Tg : 0u, 1u, 1u, 0u);
+    indirectArgs[3] = uint4(fast ? cflU.queryTg  : 0u, 1u, 1u, 0u);
 }
 
 kernel void bvh8_query_both(
