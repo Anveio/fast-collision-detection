@@ -81,6 +81,27 @@ int32_t fcd_detect(
     FcdDetectStats* out_stats
 );
 
+#ifdef __APPLE__
+// Full Metal result capacity, including both Top-K lists on a fast swept frame.
+// Explicit configuration limits apply to both detection entry points.
+void fcd_get_result_capacity(const FcdDetector* det, uint32_t* out_max_vt, uint32_t* out_max_ee);
+
+// As fcd_detect, with caller-supplied lengths (in pairs) for the two output lists.
+// Counts are clamped to these lengths even when the corresponding pointers are NULL.
+int32_t fcd_detect_sized(
+    FcdDetector* det,
+    const float* positions,
+    float query_radius,
+    uint32_t* out_vt_v,
+    uint32_t* out_vt_f,
+    uint32_t* out_ee_0,
+    uint32_t* out_ee_1,
+    uint32_t vt_capacity,
+    uint32_t ee_capacity,
+    FcdDetectStats* out_stats
+);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

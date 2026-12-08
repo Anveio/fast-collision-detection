@@ -126,6 +126,13 @@ def _get_lib() -> ctypes.CDLL:
             ctypes.POINTER(FcdDetectStats),
         ]
         lib.fcd_detect.restype = ctypes.c_int32
+        if hasattr(lib, "fcd_detect_sized"):
+            lib.fcd_get_result_capacity.argtypes = lib.fcd_get_pair_capacity.argtypes
+            lib.fcd_get_result_capacity.restype = None
+            lib.fcd_detect_sized.argtypes = [
+                *lib.fcd_detect.argtypes[:-1], ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(FcdDetectStats)
+            ]
+            lib.fcd_detect_sized.restype = ctypes.c_int32
         _LIB = lib
     return _LIB
 
@@ -171,7 +178,10 @@ class CollisionDetector:
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
         # Ask the library how many pairs it may write instead of re-deriving its formula.
         cap_vt, cap_ee = ctypes.c_uint32(0), ctypes.c_uint32(0)
-        self._lib.fcd_get_pair_capacity(self._handle, ctypes.byref(cap_vt), ctypes.byref(cap_ee))
+        get_capacity = getattr(self._lib, "fcd_get_result_capacity", self._lib.fcd_get_pair_capacity)
+        get_capacity(self._handle, ctypes.byref(cap_vt), ctypes.byref(cap_ee))
+        self._detect = getattr(self._lib, "fcd_detect_sized", self._lib.fcd_detect)
+        self._output_sizes = (cap_vt.value, cap_ee.value) if hasattr(self._lib, "fcd_detect_sized") else ()
         self.max_vt_pairs = int(cap_vt.value)
         self.max_ee_pairs = int(cap_ee.value)
 
@@ -212,7 +222,7 @@ class CollisionDetector:
             raise ValueError(f"Expected {self.vertex_count} vertices, got {pos.shape[0]}")
 
         stats = FcdDetectStats()
-        rc = self._lib.fcd_detect(
+        rc = self._detect(
             self._handle,
             pos.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             float(query_radius),
@@ -220,6 +230,7 @@ class CollisionDetector:
             self._vt_f.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
             self._ee_0.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
             self._ee_1.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+            *self._output_sizes,
             ctypes.byref(stats),
         )
         if rc != 0:
