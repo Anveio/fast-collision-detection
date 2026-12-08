@@ -25,14 +25,14 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 
 | Backend | Sum GPU ms (5 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---:|---:|---:|---:|---:|---:|---|
-| `bvh8 (exact, s=1)` | **3.183 ms** | 96.4% | 91.1% | 96.6% | 87.4% | 0.32x | PASS |
-| `bvh8 (amort, s=2)` | **1.904 ms** | 83.3% | 73.5% | 81.0% | 73.5% | 0.32x | WARN |
-| `st-knn (hash s=2)` | **0.989 ms** | 96.3% | 52.2% | 95.1% | 50.4% | 0.29x | WARN |
-| `st-knn (hash s=1)` | **1.529 ms** | 96.9% | 64.4% | 96.5% | 61.3% | 0.30x | WARN |
+| `bvh8 (exact, s=1)` | **2.996 ms** | 96.4% | 91.1% | 96.6% | 87.4% | 0.32x | PASS |
+| `bvh8 (amort, s=2)` | **1.802 ms** | 83.3% | 73.5% | 81.0% | 73.5% | 0.32x | WARN |
+| `st-knn (hash s=2)` | **1.407 ms** | 96.3% | 90.0% | 95.1% | 77.0% | 0.31x | PASS |
+| `st-knn (hash s=1)` | **1.478 ms** | 96.9% | 89.9% | 96.4% | 77.0% | 0.31x | PASS |
 
 *Obvious open challenges right now:*
-- **ST-kNN hackers:** `st-knn (s=2)` is already **3.2× faster** than exact `bvh8` with **96.3% VT critical recall**, but `EE Crit` drops on `32K` (`15.0%`) — lift `Avg EE Crit` past `80%` (`PASS`) while staying near `~1.0 ms`!
-- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under `1.8 ms`, or make `bvh8 (amort, s=2)` hit `PASS` (`90%+` VT / `80%+` EE) via velocity-expanded bounds!
+- **ST-kNN hackers:** `st-knn (s=2)` now **PASSes** (`96.3%` VT / `90.0%` EE Crit) at **2.13× faster** than exact `bvh8` using **VT-face-derived EE** (zero edge spatial hash!) — push it **under `1.0 ms`** while keeping `95%+` VT / `90%+` EE, or lift `32K EE Top-4` (`49.7% → 85%+`)!
+- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under `1.5 ms`, or make `bvh8 (amort, s=2)` hit `PASS` (`90%+` VT / `80%+` EE) via velocity-expanded bounds!
 
 ---
 

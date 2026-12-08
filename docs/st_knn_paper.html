@@ -189,7 +189,7 @@
     <div class="abstract">
       <strong>Motivation.</strong>
       Real-time cloth and thin-shell solvers run multiple small substeps per frame (e.g., 5 substeps at 60 Hz, &Delta;<em>t</em> = 1/300 s), yet standard broad-phase structures (BVH, LBVH, exact spatial hashes) discard all state and solve a full global spatial search from scratch on every substep.
-      Because mesh motion between substeps is continuous and bounded, exact single-frame 100% recall is unnecessary for penetration-free physics: a fixed-budget <em>spatio-temporal top-K</em> filter that carries persistent nearest candidates across time, propagates discoveries along mesh topology, and only occasionally samples space via a lossy rotating hash achieves <strong>O(1) bounded work per primitive</strong> and outperforms an 8-wide FP16 GPU BVH8 by <strong>2.4&ndash;2.6&times;</strong> on Apple M5.
+      Because mesh motion between substeps is continuous and bounded, exact single-frame 100% recall is unnecessary for penetration-free physics: a fixed-budget <em>spatio-temporal top-K</em> filter that carries persistent nearest candidates across time, propagates discoveries along mesh topology, samples space via a face-only lossy rotating hash, and derives edge&ndash;edge candidates directly from endpoint VT faces achieves <strong>O(1) bounded work per primitive</strong>, hits <strong>96.3% VT / 90.0% EE critical recall</strong>, and outperforms an 8-wide FP16 GPU BVH8 by <strong>2.13&times;</strong> across our 5-scene benchmark on Apple M5.
     </div>
 
     <h2>1. General Formulation</h2>
@@ -478,17 +478,17 @@
         </tr>
         <tr>
           <td><strong>Query-mesh propagation</strong></td>
-          <td>VT: 6 1-ring vertex neighbors &times; top-2 (<span class="mono">&le;12</span> tests); EE: 4 adjacent edges &times; top-1 (<span class="mono">&le;4</span> tests)</td>
+          <td>VT: 6 1-ring vertex neighbors &times; top-2 (<span class="mono">&le;12</span> tests); EE: 6 adjacent edges &times; top-2 (<span class="mono">&le;12</span> tests)</td>
           <td>Every substep</td>
         </tr>
         <tr>
-          <td><strong>Lossy spatial probe</strong></td>
-          <td>Direct-slot <span class="mono">2&times;2&times;2</span> hash (<span class="mono">16K&ndash;131K</span> buckets, cell <span class="mono">1.72r</span>, <span class="mono">8</span> VT / <span class="mono">5</span> EE slots, rotating overflow) + 32B <span class="mono">EdgeData</span></td>
-          <td>Even substeps only (<span class="mono">doHash=1</span>); <strong>100% hash-free</strong> on odd substeps</td>
+          <td><strong>Lossy spatial probe / VT-derived EE</strong></td>
+          <td>VT: direct-slot <span class="mono">2&times;2&times;2</span> face hash (<span class="mono">16K&ndash;131K</span> buckets, cell <span class="mono">1.72r</span>, <span class="mono">8</span> slots, rotating overflow). EE: <strong>zero edge hash</strong> &mdash; tests the 3 edges of each unique face in <span class="mono">vtCandOut[u0] &cup; vtCandOut[u1]</span> via <span class="mono">faceEdges[F&times;3]</span></td>
+          <td>VT hash on even substeps (<span class="mono">doHash=1</span>); VT-derived EE runs every substep</td>
         </tr>
         <tr>
           <td><strong>Target adjacency</strong></td>
-          <td>Expand <span class="mono">faceAdj4</span> (4 faces) around closest face <span class="mono">bestF0</span> / <span class="mono">edgeAdj8</span> (4 edges) around <span class="mono">bestE0</span></td>
+          <td>Expand <span class="mono">faceAdj4</span> (3 faces) around closest face <span class="mono">bestF0</span> / <span class="mono">edgeAdj8</span> (4 edges) around <span class="mono">bestE0</span></td>
           <td>Every substep</td>
         </tr>
         <tr>
@@ -497,9 +497,9 @@
           <td>Inlined in distance evaluator</td>
         </tr>
         <tr class="sum">
-          <td>Apple M5 Performance</td>
-          <td><strong>8K Two-Layer:</strong> <span class="mono">0.115 ms/step</span> (99.0% recall) &nbsp;|&nbsp; <strong>32K Two-Layer:</strong> <span class="mono">0.68&ndash;0.72 ms/step</span> (91&ndash;94% recall)</td>
-          <td><strong>2.4&ndash;2.6&times; faster</strong> than exact 8-wide FP16 GPU BVH8</td>
+          <td>Apple M5 Performance (5-Scene Sum)</td>
+          <td><strong>ST-kNN (<span class="mono">s=2</span>):</strong> <span class="mono">1.407 ms</span> (96.3% VT / 90.0% EE crit, <strong>PASS</strong>) &nbsp;|&nbsp; <strong>32K Shear:</strong> <span class="mono">0.647 ms</span> (95.0% VT / 94.0% EE)</td>
+          <td><strong>2.13&times; faster</strong> than exact 8-wide FP16 GPU BVH8 (<span class="mono">2.996 ms</span>)</td>
         </tr>
       </tbody>
     </table>
