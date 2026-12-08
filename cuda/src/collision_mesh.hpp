@@ -24,6 +24,7 @@ struct CollisionMesh {
     std::vector<uint32_t> vertGraph8;     // [V * 8]: up to 6 1-ring + 2 multi-hop jump neighbors
     std::vector<uint32_t> vertAdj8;       // [V * 8]: pure 1-ring neighbors (used by BVH8 lazy leaf exclusion)
     std::vector<uint32_t> faceAdj4;       // [F * 4]: 3 edge-adjacent + 1 2-hop face
+    std::vector<uint32_t> vertFace2;      // [V * 2]: up to 2 incident face IDs per vertex (for reverse-neighbor feedback)
     std::vector<uint32_t> faceEdges;      // [F * 3]: 3 edge IDs per face (for VT-derived EE)
     std::vector<uint32_t> edgeAdj8;       // [E * 8]: up to 6 vertex-adjacent + 2 2-hop edges
     std::vector<uint32_t> compIds;        // [V]: connected component ID per vertex

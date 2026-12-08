@@ -64,6 +64,20 @@ CollisionMesh::CollisionMesh(
     }
     edgeCount = static_cast<uint32_t>(edges.size() / 2);
 
+    // Incident faces per vertex (first & last distinct incident face for reverse-neighbor feedback)
+    vertFace2.assign(static_cast<size_t>(vCount) * 2, UINT32_MAX);
+    for (uint32_t f = 0; f < fCount; ++f) {
+        const size_t base = static_cast<size_t>(f) * 3;
+        for (uint32_t k = 0; k < 3; ++k) {
+            const size_t dst = static_cast<size_t>(faces[base + k]) * 2;
+            if (vertFace2[dst] == UINT32_MAX) {
+                vertFace2[dst] = f;
+            } else if (vertFace2[dst] != f) {
+                vertFace2[dst + 1] = f;
+            }
+        }
+    }
+
     // 2) Compute average edge length + vertex 1-ring adjacency + incident edge lists
     std::vector<std::vector<uint32_t>> vRing1(vCount);
     std::vector<std::vector<uint32_t>> vEdges(vCount);
