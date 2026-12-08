@@ -898,7 +898,7 @@ kernel void bvh8_refit_both_bottom(
     }
 }
 
-// 256 threads/tg, 2 threadgroups total (1 face, 1 edge): builds L3 + L4 + L5 (Root) in 1 single pass!
+// 512 threads/tg: each group builds one complete 512 -> 64 -> 8 -> 1 subtree (L3 + L4 + L5) in 1 pass.
 kernel void bvh8_refit_both_upper(
     constant Bvh8Params& faceU [[buffer(0)]],
     constant Bvh8Params& edgeU [[buffer(1)]],
@@ -920,14 +920,14 @@ kernel void bvh8_refit_both_upper(
     device Bvh8Node* nodes = isFace ? faceNodes : edgeNodes;
     device BvhBounds* scratchOut = isFace ? faceScratchOut : edgeScratchOut;
 
-    threadgroup packed_float3 sLo[256];
-    threadgroup packed_float3 sHi[256];
-    threadgroup packed_float3 l0Lo[32];
-    threadgroup packed_float3 l0Hi[32];
+    threadgroup packed_float3 sLo[512];
+    threadgroup packed_float3 sHi[512];
+    threadgroup packed_float3 l0Lo[64];
+    threadgroup packed_float3 l0Hi[64];
     threadgroup packed_float3 l1Lo[8];
     threadgroup packed_float3 l1Hi[8];
 
-    uint idx = localTg * 256u + lid;
+    uint idx = localTg * 512u + lid;
     float3 lo(100.0f), hi(-100.0f);
     if (idx < inCount) {
         BvhBounds b = scratchIn[idx];
@@ -939,8 +939,8 @@ kernel void bvh8_refit_both_upper(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     uint lvl0 = up.startLevel;
-    if (lvl0 < u.numLevels && lid < 32u) {
-        uint n0 = localTg * 32u + lid;
+    if (lvl0 < u.numLevels && lid < 64u) {
+        uint n0 = localTg * 64u + lid;
         float3 uLo(100.0f), uHi(-100.0f);
         if (n0 < u.levelCount[lvl0]) {
             bvh8PackNodeP(nodes[u.levelOffset[lvl0] + n0], sLo, sHi, lid * 8u, uLo, uHi);
@@ -952,9 +952,9 @@ kernel void bvh8_refit_both_upper(
 
     uint lvl1 = lvl0 + 1u;
     if (lvl1 < u.numLevels && lid < 8u) {
-        uint n1 = localTg * 4u + lid;
+        uint n1 = localTg * 8u + lid;
         float3 uLo(100.0f), uHi(-100.0f);
-        if (lid < 4u && n1 < u.levelCount[lvl1]) {
+        if (n1 < u.levelCount[lvl1]) {
             bvh8PackNodeP(nodes[u.levelOffset[lvl1] + n1], l0Lo, l0Hi, lid * 8u, uLo, uHi);
         }
         l1Lo[lid] = uLo;
