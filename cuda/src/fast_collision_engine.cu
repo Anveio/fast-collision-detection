@@ -108,6 +108,8 @@ public:
     // ST-kNN state buffers
     uint32_t* d_faceHashCount = nullptr;
     uint32_t* d_faceHashSlots = nullptr;
+    StFaceGeo* d_stFaceGeo = nullptr;
+    StEdgeGeo* d_stEdgeGeo = nullptr;
     uint32_t* d_vtCandA = nullptr;
     uint32_t* d_vtCandB = nullptr;
     uint32_t* d_eeCandA = nullptr;
@@ -223,6 +225,10 @@ public:
 
         d_faceHashCount = allocZeroDevice<uint32_t>(hb);
         d_faceHashSlots = allocZeroDevice<uint32_t>(static_cast<size_t>(hb) * 8u);
+        // Per-step packed geometry: 48 bytes per face, 32 per edge (StFaceGeo / StEdgeGeo). Every
+        // ST-kNN step rewrites all of it before reading, so it is left uninitialised.
+        d_stFaceGeo     = allocDevice<StFaceGeo>(std::max<uint32_t>(1u, f));
+        d_stEdgeGeo     = allocDevice<StEdgeGeo>(std::max<uint32_t>(1u, e));
         d_vtCandA       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
         d_vtCandB       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
         d_eeCandA       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
@@ -233,7 +239,8 @@ public:
         d_eeRevB        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
         d_stPrevPos4    = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
         d_stCflFlag     = allocZeroDevice<uint32_t>(1);
-        d_stDoHashFlag  = allocZeroDevice<uint32_t>(1);
+        // [0] CFL refresh flag, [1] step of the last hash build, [2] that build's 1/cell (bits).
+        d_stDoHashFlag  = allocZeroDevice<uint32_t>(4);
 
         // BVH8 layout + component-aware spatial-median ordering
         uint32_t fTotalNodes = 1u, eTotalNodes = 1u;
@@ -340,6 +347,7 @@ public:
 
         if (!d_faces || !d_edges || !d_vertGraph8 || !d_vertAdj8 || !d_faceAdj4 ||
             !d_faceEdges || !d_edgeAdj8 || !d_vertFace2 || !d_faceHashCount || !d_faceHashSlots ||
+            !d_stFaceGeo || !d_stEdgeGeo ||
             !d_vtCandA || !d_vtCandB || !d_eeCandA || !d_eeCandB ||
             !d_vtRevA || !d_vtRevB || !d_eeRevA || !d_eeRevB ||
             !d_stPrevPos4 || !d_stCflFlag || !d_stDoHashFlag ||
@@ -377,6 +385,8 @@ public:
         cudaFree(d_vertFace2);
         cudaFree(d_faceHashCount);
         cudaFree(d_faceHashSlots);
+        cudaFree(d_stFaceGeo);
+        cudaFree(d_stEdgeGeo);
         cudaFree(d_vtCandA);
         cudaFree(d_vtCandB);
         cudaFree(d_eeCandA);
@@ -442,7 +452,7 @@ public:
         cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream);
         cudaMemsetAsync(d_bvh8FastFlag, 0, sizeof(uint32_t), stream);
         cudaMemsetAsync(d_stCflFlag, 0, sizeof(uint32_t), stream);
-        cudaMemsetAsync(d_stDoHashFlag, 0, sizeof(uint32_t), stream);
+        cudaMemsetAsync(d_stDoHashFlag, 0, 4 * sizeof(uint32_t), stream);
         cudaStreamSynchronize(stream);
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;
@@ -578,6 +588,7 @@ public:
             d_faces, d_edges,
             d_vertGraph8, d_vertAdj8, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
             d_faceHashCount, d_faceHashSlots,
+            d_stFaceGeo, d_stEdgeGeo,
             vtIn, vtOut, eeIn, eeOut,
             vtRevIn, vtRevOut, eeRevIn, eeRevOut,
             d_counters, d_vtV, d_vtF, d_ee0, d_ee1,

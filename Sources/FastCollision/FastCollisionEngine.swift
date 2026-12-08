@@ -121,9 +121,9 @@ private struct Bvh8CflIndirectParams {
 
 private struct StCflIndirectParams {
     var clearTg: UInt32 = 0
-    var insertTg: UInt32 = 0
-    var pad0: UInt32 = 0
+    var forgetBuild: UInt32 = 0
     var pad1: UInt32 = 0
+    var pad2: UInt32 = 0
 }
 
 /// Pluggable GPU self-collision detection engine supporting `st-knn`, `bvh8`, and `grid-hash`.
@@ -153,6 +153,16 @@ public final class FastCollisionEngine {
     private let hashBuckets: UInt32
     private let bufFaceHashCount: MTLBuffer
     private let bufFaceHashSlots: MTLBuffer
+    /// Per-step packed geometry: 48 bytes per face, 32 per edge (StFaceGeo / StEdgeGeo in StKnn.metal).
+    /// Only the GPU touches it and every ST-kNN step rewrites all of it, so the storage is private,
+    /// left uninitialised, and allocated when ST-kNN first runs.
+    private lazy var stGeoBuffers: (face: MTLBuffer, edge: MTLBuffer) = (
+        device.makeBuffer(length: max(1, mesh.faceCount) * 48, options: .storageModePrivate)!,
+        device.makeBuffer(length: max(1, mesh.edgeCount) * 32, options: .storageModePrivate)!
+    )
+    /// `bufStDoHashFlag` may still hold a CFL-triggered refresh, or the record of a hash build,
+    /// from an earlier step.
+    private var stHashStateMayBeSet = false
     private let bufVtCandA: MTLBuffer
     private let bufVtCandB: MTLBuffer
     private let bufEeCandA: MTLBuffer
@@ -371,6 +381,7 @@ public final class FastCollisionEngine {
         bufEeRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
         bufStPrevPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
         bufStCflFlag      = Self.makeZeroBuf(device, 16)
+        // [0] CFL refresh flag, [1] step of the last hash build, [2] that build's 1/cell (bits).
         bufStDoHashFlag   = Self.makeZeroBuf(device, 16)
         bufStIndirectArgs = Self.makeZeroBuf(device, 32)
 
@@ -460,6 +471,7 @@ public final class FastCollisionEngine {
         bufStandaloneCounters = Self.makeZeroBuf(device, 64)
         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
         if config.backend == .bvh8 { _ = bvh8Buffers }
+        if config.backend == .stKnn { _ = stGeoBuffers }
     }
 
     /// Reset temporal candidate caches (call on simulation reset / teleport).
@@ -477,6 +489,7 @@ public final class FastCollisionEngine {
         memset(bufBvh8FastFlag.contents(), 0, 16)
         memset(bufStCflFlag.contents(), 0, 16)
         memset(bufStDoHashFlag.contents(), 0, 16)
+        stHashStateMayBeSet = false
         stepCounter = 0
         bvhDetectCount = 0
     }
@@ -811,7 +824,6 @@ public final class FastCollisionEngine {
 
         let clearThreads = (Int(hashBuckets) + 3) / 4
         let clearTg = (clearThreads + 255) / 256
-        let insertTg = (f + 255) / 256
 
         if doHash != 0 {
             enc.setComputePipelineState(pipelines.psoStClear)
@@ -822,16 +834,7 @@ public final class FastCollisionEngine {
             enc.dispatchThreadgroups(MTLSize(width: clearTg, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
-
-            enc.setComputePipelineState(pipelines.psoStInsert)
-            enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
-            enc.setBuffer(bufPos, offset: 0, index: 1)
-            enc.setBuffer(bufFaces, offset: 0, index: 2)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
-            enc.dispatchThreadgroups(MTLSize(width: insertTg, height: 1, depth: 1),
-                                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-            enc.memoryBarrier(scope: .buffers)
+            stHashStateMayBeSet = true
         } else if config.hashStride > 1 && curDetect > 0 {
             enc.setComputePipelineState(pipelines.psoStCflCheck)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
@@ -843,7 +846,7 @@ public final class FastCollisionEngine {
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
 
-            var cflU = StCflIndirectParams(clearTg: UInt32(clearTg), insertTg: UInt32(insertTg))
+            var cflU = StCflIndirectParams(clearTg: UInt32(clearTg))
             enc.setComputePipelineState(pipelines.psoStCflPrepare)
             enc.setBytes(&cflU, length: MemoryLayout<StCflIndirectParams>.stride, index: 0)
             enc.setBuffer(bufStCflFlag, offset: 0, index: 1)
@@ -852,6 +855,7 @@ public final class FastCollisionEngine {
             enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
+            stHashStateMayBeSet = true
 
             enc.setComputePipelineState(pipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
@@ -861,17 +865,22 @@ public final class FastCollisionEngine {
             enc.dispatchThreadgroups(indirectBuffer: bufStIndirectArgs, indirectBufferOffset: 0,
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
-
-            enc.setComputePipelineState(pipelines.psoStInsert)
-            enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
-            enc.setBuffer(bufPos, offset: 0, index: 1)
-            enc.setBuffer(bufFaces, offset: 0, index: 2)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
-            enc.dispatchThreadgroups(indirectBuffer: bufStIndirectArgs, indirectBufferOffset: 16,
-                                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-            enc.memoryBarrier(scope: .buffers)
         } else {
+            if stHashStateMayBeSet {
+                // hashStride was lowered to 0 after the hash had been in use. Clear the CFL refresh
+                // flag (no CFL check ran on this step, so st_cfl_prepare writes 0) and the record of
+                // the last build, or the kernels would go on probing the old table.
+                var cflU = StCflIndirectParams(clearTg: 0, forgetBuild: 1)
+                enc.setComputePipelineState(pipelines.psoStCflPrepare)
+                enc.setBytes(&cflU, length: MemoryLayout<StCflIndirectParams>.stride, index: 0)
+                enc.setBuffer(bufStCflFlag, offset: 0, index: 1)
+                enc.setBuffer(bufStDoHashFlag, offset: 0, index: 2)
+                enc.setBuffer(bufStIndirectArgs, offset: 0, index: 3)
+                enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+                enc.memoryBarrier(scope: .buffers)
+                stHashStateMayBeSet = false
+            }
             enc.setComputePipelineState(pipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
             enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
@@ -882,10 +891,27 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
         }
 
-        enc.setComputePipelineState(pipelines.psoStVt)
+        // Rewrite the per-step geometry records on every step. The same pass files the faces in the
+        // hash when this step refreshes it (doHash, or the CFL trigger in bufStDoHashFlag).
+        let geo = stGeoBuffers
+        enc.setComputePipelineState(pipelines.psoStPackInsert)
         enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
         enc.setBuffer(bufPos, offset: 0, index: 1)
         enc.setBuffer(bufFaces, offset: 0, index: 2)
+        enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
+        enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
+        enc.setBuffer(bufEdges, offset: 0, index: 5)
+        enc.setBuffer(geo.face, offset: 0, index: 6)
+        enc.setBuffer(geo.edge, offset: 0, index: 7)
+        enc.setBuffer(bufStDoHashFlag, offset: 0, index: 8)
+        enc.dispatchThreadgroups(MTLSize(width: max(1, (max(f, e) + 255) / 256), height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.memoryBarrier(scope: .buffers)
+
+        enc.setComputePipelineState(pipelines.psoStVt)
+        enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
+        enc.setBuffer(bufPos, offset: 0, index: 1)
+        enc.setBuffer(geo.face, offset: 0, index: 2)
         enc.setBuffer(bufVertGraph8, offset: 0, index: 3)
         enc.setBuffer(bufFaceAdj4, offset: 0, index: 4)
         enc.setBuffer(bufFaceHashCount, offset: 0, index: 5)
@@ -907,8 +933,7 @@ public final class FastCollisionEngine {
 
         enc.setComputePipelineState(pipelines.psoStEe)
         enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
-        enc.setBuffer(bufPos, offset: 0, index: 1)
-        enc.setBuffer(bufEdges, offset: 0, index: 2)
+        enc.setBuffer(geo.edge, offset: 0, index: 1)
         enc.setBuffer(bufEdgeAdj8, offset: 0, index: 3)
         enc.setBuffer(vtOut, offset: 0, index: 4)
         enc.setBuffer(bufFaceEdges, offset: 0, index: 5)
