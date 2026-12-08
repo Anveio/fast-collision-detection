@@ -1143,10 +1143,10 @@ inline uint bvh8FilterChildren(uint mask, Bvh8WideQuery query, device const Bvh8
 
 // The compact traversal visits its lowest hit first, then its remaining hits in
 // descending order. Removing that first hit must not promote the next-lowest one.
-template<bool filterWide>
+template<bool filtered>
 inline uint bvh8TakeFirstChild(thread uint& mask, uint original) {
     uint first = ctz(mask);
-    if (filterWide && first != ctz(original)) {
+    if (filtered && first != ctz(original)) {
         first = 31u - clz(mask);
         mask ^= 1u << first;
     } else {
@@ -1172,6 +1172,7 @@ inline void bvh8QueryBoth(
     device uint* eePair0,
     device uint* eePair1,
     device const uint4* vertAdj8,
+    device const uint4* edgeChildMaxIDs,
     uint tgId,
     uint lid,
     uint tgSize
@@ -1250,6 +1251,7 @@ inline void bvh8QueryBoth(
                                     worstIdx = bvh8WorstIdx(topD2);
                                     r2 = topD2[worstIdx];
                                     r2H = half(r2 * 1.005f + 1.0e-6f);
+                                    if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
                                 }
                             } else {
                                 topId[worstIdx] = fv.w;
@@ -1257,6 +1259,7 @@ inline void bvh8QueryBoth(
                                 worstIdx = bvh8WorstIdx(topD2);
                                 r2 = topD2[worstIdx];
                                 r2H = half(r2 * 1.005f + 1.0e-6f);
+                                if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
                             }
                         }
                     }
@@ -1383,6 +1386,7 @@ inline void bvh8QueryBoth(
                                     worstIdx = bvh8WorstIdx(topD2);
                                     r2 = topD2[worstIdx];
                                     r2H = half(r2 * 1.005f + 1.0e-6f);
+                                    if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
                                 }
                             } else {
                                 topId[worstIdx] = ov.z;
@@ -1390,6 +1394,7 @@ inline void bvh8QueryBoth(
                                 worstIdx = bvh8WorstIdx(topD2);
                                 r2 = topD2[worstIdx];
                                 r2H = half(r2 * 1.005f + 1.0e-6f);
+                                if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
                             }
                         }
                     }
@@ -1410,9 +1415,16 @@ inline void bvh8QueryBoth(
                 }
                 uint original = mask;
                 if (filterWide) mask = bvh8FilterChildren(mask, wideQuery, edgeNodes, edgeU, curLvl, curIdx);
+                // All edges in an ineligible child would fail the leaf's ownership test.
+                uint internal = edgeU.levelOffset[curLvl] + curIdx - edgeU.levelCount[0];
+                uint4 m0 = edgeChildMaxIDs[internal * 2u];
+                uint4 m1 = edgeChildMaxIDs[internal * 2u + 1u];
+                uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), m0 > origE)
+                           | select(uint4(0), uint4(16, 32, 64, 128), m1 > origE);
+                mask &= bits.x | bits.y | bits.z | bits.w;
                 if (mask != 0u) {
                     uint nextLvl = curLvl - 1u;
-                    uint firstC = bvh8TakeFirstChild<filterWide>(mask, original);
+                    uint firstC = bvh8TakeFirstChild<true>(mask, original);
                     if (mask != 0u) {
                         uint cLvl = nextLvl << 24u;
                         while (mask != 0u) {
@@ -1465,6 +1477,7 @@ kernel void bvh8_query_both(
     device uint* eePair0 [[buffer(12)]],
     device uint* eePair1 [[buffer(13)]],
     device const uint4* vertAdj8 [[buffer(14)]],
+    device const uint4* edgeChildMaxIDs [[buffer(15)]],
     uint tgId [[threadgroup_position_in_grid]],
     uint lid [[thread_index_in_threadgroup]],
     uint tgSize [[threads_per_threadgroup]]
@@ -1483,9 +1496,9 @@ kernel void bvh8_query_both(
     // the packed bounds alone can admit whole subtrees of distant primitives.
     if (simd_any(any(magnitude * 0x1p-10f >= faceU.queryRadius))) {
         bvh8QueryBoth<true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                            faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, tgId, lid, tgSize);
+                            faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize);
     } else {
         bvh8QueryBoth<false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, tgId, lid, tgSize);
+                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize);
     }
 }
