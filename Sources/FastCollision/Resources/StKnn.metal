@@ -415,14 +415,37 @@ kernel void st_prop_vt(
                 }
             }
 
-            // Snapshot the frontier: a closer face can replace any live Top-4 slot.
-            const uint4 seeds = uint4(bestId[0], bestId[1], bestId[2], bestId[3]);
-            for (uint j = 0u; j < CAND_K; j++) {
-                const uint seed = seeds[j];
-                if (seed == INVALID_ID) continue;
-                const uint4 adjacent = ((device const uint4*)faceAdj4)[seed];
-                for (uint k = 0u; k < 4u; k++) {
-                    evalFaceCand(v, p, ring6, adjacent[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            // Select from the pre-refinement Top-4; evaluating a neighbor can replace a seed.
+            uint primarySlot = 0u;
+            for (uint k = 1u; k < CAND_K; ++k) {
+                if (bestD2[k] < bestD2[primarySlot]) primarySlot = k;
+            }
+            const uint primary = bestId[primarySlot];
+            if (primary != INVALID_ID) {
+                const uint4 primaryAdj = ((device const uint4*)faceAdj4)[primary];
+                uint secondary = INVALID_ID;
+                float secondaryD2 = trackR2;
+                for (uint k = 0u; k < CAND_K; ++k) {
+                    const uint face = bestId[k];
+                    if (face == INVALID_ID || face == primary) continue;
+                    // For a local primary, seek a non-local seed. Otherwise seek a
+                    // critical seed outside the primary's stored four-face neighborhood.
+                    const bool distinct = bestLocal[primarySlot] ? !bestLocal[k] :
+                        (bestD2[k] < 0.25f * trackR2 && face != primaryAdj.x && face != primaryAdj.y &&
+                         face != primaryAdj.z && face != primaryAdj.w);
+                    if (distinct && bestD2[k] < secondaryD2) {
+                        secondary = face;
+                        secondaryD2 = bestD2[k];
+                    }
+                }
+                evalFaceCand(v, p, ring6, primaryAdj.x, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, ring6, primaryAdj.y, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, ring6, primaryAdj.z, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                if (secondary != INVALID_ID) {
+                    const uint4 secondaryAdj = ((device const uint4*)faceAdj4)[secondary];
+                    evalFaceCand(v, p, ring6, secondaryAdj.x, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    evalFaceCand(v, p, ring6, secondaryAdj.y, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    evalFaceCand(v, p, ring6, secondaryAdj.z, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
                 }
             }
             // CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
