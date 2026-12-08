@@ -1245,6 +1245,10 @@ kernel void bvh8_query_both(
         uint curIdx = 0u;
         bool hasNode = active;
 
+        // The query endpoints and their one-ring neighbors are fixed across all leaves.
+        uint4 adj00 = vertAdj8[u0 * 2u], adj01 = vertAdj8[u0 * 2u + 1u];
+        uint4 adj10 = vertAdj8[u1 * 2u], adj11 = vertAdj8[u1 * 2u + 1u];
+
         while (hasNode) {
             Bvh8Node nd = edgeNodes[edgeU.levelOffset[curLvl] + curIdx];
             half4 gx0 = max(max(nd.minX0 - hiH.x, loH.x - nd.maxX0), half4(0.0h));
@@ -1273,9 +1277,6 @@ kernel void bvh8_query_both(
                     mask &= (0xFFu << skip);
                 }
                 if (mask != 0u) {
-                    bool adjLoaded = false;
-                    uint4 u0a0 = uint4(0xFFFFFFFFu), u0a1 = uint4(0xFFFFFFFFu);
-                    uint4 u1a0 = uint4(0xFFFFFFFFu), u1a1 = uint4(0xFFFFFFFFu);
                     while (mask != 0u) {
                         uint c = ctz(mask);
                         mask &= (mask - 1u);
@@ -1284,16 +1285,13 @@ kernel void bvh8_query_both(
                         if (ov.z <= origE) continue;
                         uint v0 = ov.x, v1 = ov.y;
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
-                        if (!adjLoaded) {
-                            u0a0 = vertAdj8[u0 * 2u]; u0a1 = vertAdj8[u0 * 2u + 1u];
-                            u1a0 = vertAdj8[u1 * 2u]; u1a1 = vertAdj8[u1 * 2u + 1u];
-                            adjLoaded = true;
-                        }
-                        bool isAdjE = any(u0a0 == v0) || any(u0a1 == v0) || any(u1a0 == v0) || any(u1a1 == v0) ||
-                            any(u0a0 == v1) || any(u0a1 == v1) || any(u1a0 == v1) || any(u1a1 == v1);
                         float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
-                        if (isAdjE && d2 >= BVH_CREASE_R2) continue;
                         if (d2 < r2) {
+                            if (d2 >= BVH_CREASE_R2) {
+                                bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
+                                bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
+                                if (any(nearV0 | nearV1)) continue;
+                            }
                             if (topCnt < TOP_K) {
                                 topId[topCnt] = ov.z;
                                 topD2[topCnt] = d2;
