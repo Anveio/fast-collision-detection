@@ -221,7 +221,7 @@ public final class FastCollisionEngine {
         bufFaceHashCount = Self.makeZeroBuf(device, Int(hb) * 4)
         bufFaceHashSlots = Self.makeZeroBuf(device, Int(hb) * 8 * 4)
         bufEdgeHashCount = Self.makeZeroBuf(device, Int(hb) * 4)
-        bufEdgeHashSlots = Self.makeZeroBuf(device, Int(hb) * 5 * 4)
+        bufEdgeHashSlots = Self.makeZeroBuf(device, Int(hb) * 8 * 4)
         bufStEdgeData    = Self.makeZeroBuf(device, max(1, e) * 32)
         bufVtCandA       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
         bufVtCandB       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))

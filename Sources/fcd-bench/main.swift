@@ -2,8 +2,18 @@ import Foundation
 import Metal
 import FastCollision
 
-/// Synthetic two-layer shearing & rippling cloth mesh generator (no external assets required).
-func makeTwoLayerCloth(gridN: Int, size: Float = 0.6, gap: Float = 0.005) -> ([Float], [UInt32]) {
+struct Scenario {
+    let name: String
+    let restPos: [Float]
+    let faces: [UInt32]
+    let queryRadius: Float
+    let steps: Int
+    let evalSteps: [Int]
+    let makeFrame: (Int) -> [Float]
+}
+
+// 1) Two-layer grid mesh (for Shear and Folding Impact)
+func makeTwoLayerCloth(gridN: Int, size: Float = 0.6, gap: Float = 0.0045) -> ([Float], [UInt32]) {
     var pos = [Float]()
     var faces = [UInt32]()
     let vertsPerLayer = gridN * gridN
@@ -35,101 +45,282 @@ func makeTwoLayerCloth(gridN: Int, size: Float = 0.6, gap: Float = 0.005) -> ([F
     return (pos, faces)
 }
 
-func animateTwoLayerCloth(basePos: [Float], gridN: Int, step: Int, dt: Float = 1.0 / 300.0) -> [Float] {
-    var out = basePos
-    let t = Float(step) * dt
-    let vertsPerLayer = gridN * gridN
-    for layer in 0..<2 {
-        let sign: Float = (layer == 0) ? 1.0 : -1.0
-        for idx in 0..<vertsPerLayer {
-            let v = layer * vertsPerLayer + idx
-            let x = basePos[v * 3]
-            let z = basePos[v * 3 + 2]
-            // Smooth relative shear + traveling wave ripple (mimics real cloth substep motion!)
-            out[v * 3 + 0] = x + sign * 0.15 * t
-            out[v * 3 + 1] = basePos[v * 3 + 1] + 0.004 * sin(12.0 * x + 18.0 * t * sign) * cos(10.0 * z)
-            out[v * 3 + 2] = z + sign * 0.08 * sin(6.0 * t)
+// 2) Single-layer U-folded cloth mesh (tests 1-ring exclusion + sharp crease guard!)
+func makeSingleLayerCloth(gridN: Int, size: Float = 0.6) -> ([Float], [UInt32]) {
+    var pos = [Float]()
+    var faces = [UInt32]()
+    pos.reserveCapacity(gridN * gridN * 3)
+    faces.reserveCapacity((gridN - 1) * (gridN - 1) * 2 * 3)
+    for j in 0..<gridN {
+        for i in 0..<gridN {
+            let u = Float(i) / Float(gridN - 1) - 0.5
+            let v = Float(j) / Float(gridN - 1) - 0.5
+            pos.append(u * size)
+            pos.append(0.0)
+            pos.append(v * size)
         }
     }
-    return out
+    for j in 0..<(gridN - 1) {
+        for i in 0..<(gridN - 1) {
+            let a = UInt32(j * gridN + i)
+            let b = a + 1
+            let c = a + UInt32(gridN)
+            let d = c + 1
+            faces.append(contentsOf: [a, c, b, b, c, d])
+        }
+    }
+    return (pos, faces)
+}
+
+func makeScenarios() -> [Scenario] {
+    let dt: Float = 1.0 / 300.0
+
+    // S1: 8K Two-Layer Shear
+    let (r8, f8) = makeTwoLayerCloth(gridN: 64, size: 0.6, gap: 0.0045)
+    let s1 = Scenario(
+        name: "8K Two-Layer Shear",
+        restPos: r8, faces: f8, queryRadius: 0.0075, steps: 30, evalSteps: [15, 20, 25, 29]
+    ) { step in
+        var out = r8
+        let t = Float(step) * dt
+        let n = 64 * 64
+        for layer in 0..<2 {
+            let sign: Float = (layer == 0) ? 1.0 : -1.0
+            for idx in 0..<n {
+                let v = layer * n + idx
+                let x = r8[v * 3], z = r8[v * 3 + 2]
+                out[v * 3 + 0] = x + sign * 0.15 * t
+                out[v * 3 + 1] = r8[v * 3 + 1] + 0.0032 * sin(12.0 * x + 18.0 * t * sign) * cos(10.0 * z)
+                out[v * 3 + 2] = z + sign * 0.08 * sin(6.0 * t)
+            }
+        }
+        return out
+    }
+
+    // S2: 8K Folding Impact (top layer drops from 1.6 cm down onto bottom layer!)
+    let s2 = Scenario(
+        name: "8K Folding Impact",
+        restPos: r8, faces: f8, queryRadius: 0.0075, steps: 30, evalSteps: [18, 22, 26, 29]
+    ) { step in
+        var out = r8
+        let t = Float(step) * dt
+        let n = 64 * 64
+        let drop = max(0.0, 0.016 - 0.35 * t)
+        for idx in 0..<n {
+            let v = n + idx
+            let x = r8[v * 3], z = r8[v * 3 + 2]
+            out[v * 3 + 1] = r8[v * 3 + 1] + drop + 0.0022 * sin(14.0 * x + 22.0 * t) * cos(10.0 * z)
+        }
+        return out
+    }
+
+    // S3: 8K Single-Layer Self-Fold (single connected sheet folded into a tight U-crease!)
+    let (rFold, fFold) = makeSingleLayerCloth(gridN: 90, size: 0.6)
+    let s3 = Scenario(
+        name: "8K Single-Layer Fold",
+        restPos: rFold, faces: fFold, queryRadius: 0.0075, steps: 30, evalSteps: [15, 20, 25, 29]
+    ) { step in
+        var out = rFold
+        let t = Float(step) * dt
+        let vCnt = 90 * 90
+        let bendR: Float = 0.0022 // tight 2.2mm radius U-fold!
+        let slide = 0.06 * sin(10.0 * t)
+        for v in 0..<vCnt {
+            let x = rFold[v * 3]     // [-0.3, 0.3]
+            let z = rFold[v * 3 + 2]
+            if x < -bendR {
+                // Bottom half
+                out[v * 3 + 0] = -x - bendR
+                out[v * 3 + 1] = 0.0
+            } else if x <= bendR {
+                // Smooth semicircular crease around x=0
+                let ang = ((x + bendR) / (2.0 * bendR)) * Float.pi
+                out[v * 3 + 0] = -sin(ang) * bendR
+                out[v * 3 + 1] = (1.0 - cos(ang)) * bendR
+            } else {
+                // Top half folded back over bottom half, sliding + rippling!
+                out[v * 3 + 0] = (x - bendR) + slide
+                out[v * 3 + 1] = 2.0 * bendR + 0.0018 * sin(14.0 * x + 16.0 * t) * cos(10.0 * z)
+            }
+            out[v * 3 + 2] = z
+        }
+        return out
+    }
+
+    // S4: 32K Two-Layer Shear (large-mesh GPU bandwidth & scaling test)
+    let (r32, f32) = makeTwoLayerCloth(gridN: 128, size: 0.6, gap: 0.0045)
+    let s4 = Scenario(
+        name: "32K Two-Layer Shear",
+        restPos: r32, faces: f32, queryRadius: 0.0075, steps: 25, evalSteps: [15, 20, 24]
+    ) { step in
+        var out = r32
+        let t = Float(step) * dt
+        let n = 128 * 128
+        for layer in 0..<2 {
+            let sign: Float = (layer == 0) ? 1.0 : -1.0
+            for idx in 0..<n {
+                let v = layer * n + idx
+                let x = r32[v * 3], z = r32[v * 3 + 2]
+                out[v * 3 + 0] = x + sign * 0.15 * t
+                out[v * 3 + 1] = r32[v * 3 + 1] + 0.0032 * sin(12.0 * x + 18.0 * t * sign) * cos(10.0 * z)
+                out[v * 3 + 2] = z + sign * 0.08 * sin(6.0 * t)
+            }
+        }
+        return out
+    }
+
+    return [s1, s2, s3, s4]
+}
+
+struct AlgoScore {
+    let label: String
+    var totalMs: Double = 0
+    var vtCritSum: Double = 0
+    var eeCritSum: Double = 0
+    var vtRecSum: Double = 0
+    var eeRecSum: Double = 0
+    var bloatSum: Double = 0
+    var invalidCount: Int = 0
+    var sceneCount: Int = 0
 }
 
 guard let device = MTLCreateSystemDefaultDevice() else {
     fatalError("No Metal device available")
 }
 
-print("=== FastCollision Native Temporal Benchmark (Apple \(device.name)) ===")
-for (name, gridN) in [("8K Two-Layer", 64), ("32K Two-Layer", 128)] {
-    let (restPos, faces) = makeTwoLayerCloth(gridN: gridN, size: 0.6, gap: 0.0045)
-    let mesh = CollisionMesh(restPositions: restPos, faces: faces)
-    let qR: Float = 0.0075
-    let steps = 30
+print("# FastCollision Benchmark Scoreboard (`\(device.name)`)")
+print("Independent frozen CPU spatial-hash oracle | 3-substep temporal recall | VT + EE\n")
 
-    print("\n[\(name)] \(mesh.vertexCount)V, \(mesh.faceCount)F, \(mesh.edgeCount)E | qR=\(qR) | \(steps) temporal substeps")
+let scenarios = makeScenarios()
+let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int)] = [
+    ("bvh8 (exact, s=1)",  .bvh8,  2, 1),
+    ("bvh8 (amort, s=2)",  .bvh8,  2, 2),
+    ("st-knn (hash s=2)",  .stKnn, 2, 1),
+    ("st-knn (hash s=1)",  .stKnn, 1, 1),
+]
+var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 
-    // 1) Run exact BVH8 (stride=1) as reference oracle per step
-    let bvhExact = try! FastCollisionEngine(device: device, mesh: mesh, config: CollisionConfig(backend: .bvh8, queryRadius: qR, bvhStride: 1))
-    var oracleVtCounts = [Int]()
-    var oracleVtSets = [Set<UInt64>]()
-    var bvhExactMs = 0.0
+for sc in scenarios {
+    let mesh = CollisionMesh(restPositions: sc.restPos, faces: sc.faces)
+    let frames = (0..<sc.steps).map { sc.makeFrame($0) }
 
-    for s in 0..<steps {
-        let p = animateTwoLayerCloth(basePos: restPos, gridN: gridN, step: s)
-        let r = bvhExact.detect(positions: p, queryRadius: qR)
-        if s >= 5 { bvhExactMs += r.gpuMs }
-        oracleVtCounts.append(r.vtV.count)
-        var set = Set<UInt64>()
-        set.reserveCapacity(r.vtV.count)
-        for k in 0..<r.vtV.count {
-            set.insert((UInt64(r.vtV[k]) << 32) | UInt64(r.vtF[k]))
-        }
-        oracleVtSets.append(set)
+    // Precompute independent exact CPU oracle on evalSteps
+    var oracles = [Int: ExactOracleResult]()
+    for es in sc.evalSteps {
+        oracles[es] = ExactCpuOracle.evaluate(mesh: mesh, pos: frames[es], queryRadius: sc.queryRadius, topK: 4)
     }
 
-    // 2) Run ST-kNN (hashStride=2) and BVH8 (bvhStride=2) over the exact same temporal trajectory
-    for (label, cfg) in [
-        ("BVH8 (exact, stride=1) ", CollisionConfig(backend: .bvh8, queryRadius: qR, bvhStride: 1)),
-        ("BVH8 (amort, stride=2) ", CollisionConfig(backend: .bvh8, queryRadius: qR, bvhStride: 2)),
-        ("ST-kNN (hashStride=2)  ", CollisionConfig(backend: .stKnn, queryRadius: qR, hashStride: 2)),
-        ("ST-kNN (hashStride=1)  ", CollisionConfig(backend: .stKnn, queryRadius: qR, hashStride: 1)),
-    ] {
+    print("### \(sc.name) (`\(mesh.vertexCount)V`, `\(mesh.faceCount)F`, `\(mesh.edgeCount)E`, `qR=\(sc.queryRadius)`)")
+    print("| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+
+    for (aIdx, spec) in algoSpecs.enumerated() {
+        let cfg = CollisionConfig(
+            backend: spec.backend,
+            queryRadius: sc.queryRadius,
+            hashStride: spec.hashStride,
+            bvhStride: spec.bvhStride
+        )
         let eng = try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
-        var msSum = 0.0
-        var stepRecallSum = 0.0
-        var windowRecallSum = 0.0
-        var recent = [Set<UInt64>]()
 
-        for s in 0..<steps {
-            let p = animateTwoLayerCloth(basePos: restPos, gridN: gridN, step: s)
-            let r = eng.detect(positions: p, queryRadius: qR)
-            var curSet = Set<UInt64>()
-            curSet.reserveCapacity(r.vtV.count)
-            for k in 0..<r.vtV.count {
-                curSet.insert((UInt64(r.vtV[k]) << 32) | UInt64(r.vtF[k]))
-            }
-            recent.append(curSet)
-            if recent.count > 3 { recent.removeFirst() }
+        var msSum = 0.0, msCount = 0
+        var vtCritSum = 0.0, eeCritSum = 0.0, vtRecSum = 0.0, eeRecSum = 0.0, bloatSum = 0.0
+        var evalN = 0
+        var invalidCnt = 0
 
+        var recentVt = [Set<UInt64>]()
+        var recentEe = [Set<UInt64>]()
+
+        for s in 0..<sc.steps {
+            let r = eng.detect(positions: frames[s], queryRadius: sc.queryRadius)
             if s >= 5 {
                 msSum += r.gpuMs
-                let ref = oracleVtSets[s]
-                if !ref.isEmpty {
-                    var hitStep = 0
-                    var hitWin = 0
-                    for key in ref {
-                        if curSet.contains(key) { hitStep += 1 }
-                        if recent.contains(where: { $0.contains(key) }) { hitWin += 1 }
-                    }
-                    stepRecallSum += Double(hitStep) / Double(ref.count)
-                    windowRecallSum += Double(hitWin) / Double(ref.count)
+                msCount += 1
+            }
+
+            // Build canonical sets + validate legal indices
+            var vtSet = Set<UInt64>()
+            vtSet.reserveCapacity(r.vtV.count)
+            for k in 0..<r.vtV.count {
+                let v = r.vtV[k], f = r.vtF[k]
+                if Int(v) >= mesh.vertexCount || Int(f) >= mesh.faceCount {
+                    invalidCnt += 1; continue
                 }
+                let f0 = mesh.faces[Int(f) * 3], f1 = mesh.faces[Int(f) * 3 + 1], f2 = mesh.faces[Int(f) * 3 + 2]
+                if v == f0 || v == f1 || v == f2 { invalidCnt += 1; continue }
+                vtSet.insert(ExactCpuOracle.packKey(v, f))
+            }
+
+            var eeSet = Set<UInt64>()
+            eeSet.reserveCapacity(r.ee0.count)
+            for k in 0..<r.ee0.count {
+                let a = r.ee0[k], b = r.ee1[k]
+                if Int(a) >= mesh.edgeCount || Int(b) >= mesh.edgeCount || a == b {
+                    invalidCnt += 1; continue
+                }
+                let lo = min(a, b), hi = max(a, b)
+                let u0 = mesh.edges[Int(lo) * 2], u1 = mesh.edges[Int(lo) * 2 + 1]
+                let v0 = mesh.edges[Int(hi) * 2], v1 = mesh.edges[Int(hi) * 2 + 1]
+                if u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1 { invalidCnt += 1; continue }
+                eeSet.insert(ExactCpuOracle.packKey(lo, hi))
+            }
+
+            recentVt.append(vtSet)
+            if recentVt.count > 3 { recentVt.removeFirst() }
+            recentEe.append(eeSet)
+            if recentEe.count > 3 { recentEe.removeFirst() }
+
+            if let orc = oracles[s] {
+                func recall(_ ref: Set<UInt64>, _ window: [Set<UInt64>]) -> Double {
+                    if ref.isEmpty { return 1.0 }
+                    var hit = 0
+                    for key in ref {
+                        if window.contains(where: { $0.contains(key) }) { hit += 1 }
+                    }
+                    return Double(hit) / Double(ref.count)
+                }
+                vtCritSum += recall(orc.vtCrit, recentVt)
+                eeCritSum += recall(orc.eeCrit, recentEe)
+                vtRecSum  += recall(orc.vtTopK, recentVt)
+                eeRecSum  += recall(orc.eeTopK, recentEe)
+                let denom = max(1, orc.vtAllCount + orc.eeAllCount)
+                bloatSum += Double(r.vtV.count + r.ee0.count) / Double(denom)
+                evalN += 1
             }
         }
-        let nEval = Double(steps - 5)
-        print(String(format: "  %s | avg=%.3f ms/step | VT_1step_recall=%5.1f%% | VT_3step_temporal_recall=%5.1f%%",
-                     (label as NSString).utf8String!,
-                     msSum / nEval,
-                     100.0 * stepRecallSum / nEval,
-                     100.0 * windowRecallSum / nEval))
+
+        let avgMs = msSum / Double(max(1, msCount))
+        let vtCrit = 100.0 * vtCritSum / Double(max(1, evalN))
+        let eeCrit = 100.0 * eeCritSum / Double(max(1, evalN))
+        let vtRec  = 100.0 * vtRecSum  / Double(max(1, evalN))
+        let eeRec  = 100.0 * eeRecSum  / Double(max(1, evalN))
+        let bloat  = bloatSum / Double(max(1, evalN))
+
+        print(String(format: "| %-18s | %6.3f | %5.1f%% | %5.1f%% | %5.1f%% | %5.1f%% | %4.2fx | %d |",
+                     (spec.label as NSString).utf8String!, avgMs, vtCrit, eeCrit, vtRec, eeRec, bloat, invalidCnt))
+
+        totals[aIdx].totalMs += avgMs
+        totals[aIdx].vtCritSum += vtCrit
+        totals[aIdx].eeCritSum += eeCrit
+        totals[aIdx].vtRecSum += vtRec
+        totals[aIdx].eeRecSum += eeRec
+        totals[aIdx].bloatSum += bloat
+        totals[aIdx].invalidCount += invalidCnt
+        totals[aIdx].sceneCount += 1
     }
+    print("")
+}
+
+print("### Overall PR Summary (Copy-Paste into Your PR)")
+print("| Backend | Sum GPU ms (4 scenes) | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |")
+print("|---|---:|---:|---:|---:|---:|---:|---|")
+for t in totals {
+    let n = Double(max(1, t.sceneCount))
+    let vtC = t.vtCritSum / n, eeC = t.eeCritSum / n
+    let vtR = t.vtRecSum / n, eeR = t.eeRecSum / n
+    let bl  = t.bloatSum / n
+    let pass = (t.invalidCount == 0 && vtC >= 90.0 && eeC >= 80.0 && bl <= 2.5)
+    let statusStr: NSString = pass ? "PASS" : "WARN"
+    print(String(format: "| %-18s | **%6.3f ms** | %5.1f%% | %5.1f%% | %5.1f%% | %5.1f%% | %4.2fx | %s |",
+                 (t.label as NSString).utf8String!, t.totalMs, vtC, eeC, vtR, eeR, bl, statusStr.utf8String!))
 }
