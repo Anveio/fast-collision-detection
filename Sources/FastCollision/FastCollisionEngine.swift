@@ -395,8 +395,8 @@ public final class FastCollisionEngine {
             while startLvl < bvh8FaceU.numLevels || startLvl < bvh8EdgeU.numLevels {
                 let fIn = (startLvl < bvh8FaceU.numLevels) ? bvh8FaceLevelCounts[Int(startLvl - 1)] : 0
                 let eIn = (startLvl < bvh8EdgeU.numLevels) ? bvh8EdgeLevelCounts[Int(startLvl - 1)] : 0
-                let fUpTg = (fIn > 0) ? ((Int(fIn) + 255) / 256) : 0
-                let eUpTg = (eIn > 0) ? ((Int(eIn) + 255) / 256) : 0
+                let fUpTg = (fIn > 0) ? ((Int(fIn) + 511) / 512) : 0
+                let eUpTg = (eIn > 0) ? ((Int(eIn) + 511) / 512) : 0
                 var up = Bvh8UpperParams(startLevel: startLvl, faceInCount: fIn, edgeInCount: eIn, faceTgCount: UInt32(fUpTg))
                 enc.setComputePipelineState(psoBvh8RefitBothUpper)
                 enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
@@ -409,7 +409,7 @@ public final class FastCollisionEngine {
                 enc.setBuffer(useAAsInput ? bufBvh8FaceScratchB : bufBvh8FaceScratchA, offset: 0, index: 7)
                 enc.setBuffer(useAAsInput ? bufBvh8EdgeScratchB : bufBvh8EdgeScratchA, offset: 0, index: 8)
                 enc.dispatchThreadgroups(MTLSize(width: fUpTg + eUpTg, height: 1, depth: 1),
-                                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                                         threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
                 enc.memoryBarrier(scope: .buffers)
                 startLvl += 3
                 useAAsInput.toggle()
