@@ -45,8 +45,8 @@ static inline uint64_t packKey(uint32_t a, uint32_t b) {
 // differently from the oracle's sort.
 static constexpr float TIE_REL_TOL = 1.0e-5f;
 
-// Groups the first `lim` entries of distance-sorted `hits` into tie groups, each with every
-// in-radius hit at the same distance as a member.
+// Splits distance-sorted `hits` into runs of tied distances (neighbours within the tolerance)
+// and makes one tie group per run that holds Top-K entries; groups never overlap.
 static inline void appendTieGroups(
     uint32_t query,
     const std::vector<std::pair<float, uint32_t>>& hits,
@@ -56,27 +56,24 @@ static inline void appendTieGroups(
     std::vector<TieGroup>& critGroups
 ) {
     const int n = static_cast<int>(hits.size());
-    int i = 0;
-    while (i < lim) {
-        const float d = hits[i].first;
-        const float tol = d * TIE_REL_TOL;
-        int lo = i;
-        while (lo > 0 && d - hits[lo - 1].first <= tol) --lo;
-        int hi = i;
-        while (hi + 1 < n && hits[hi + 1].first - d <= tol) ++hi;
+    int runStart = 0;
+    while (runStart < lim) {
+        int runEnd = runStart;
+        while (runEnd + 1 < n && hits[runEnd + 1].first - hits[runEnd].first <= hits[runEnd].first * TIE_REL_TOL) ++runEnd;
         TieGroup top, crit;
-        for (int j = lo; j <= hi; ++j) {
-            const uint64_t k = packKey(query, hits[j].second);
-            top.members.push_back(k);
-            crit.members.push_back(k);
-            if (j >= i && j < lim) {
+        for (int j = runStart; j <= runEnd; ++j) {
+            top.members.push_back(packKey(query, hits[j].second));
+            if (j < lim) {
                 ++top.slots;
                 if (hits[j].first < critR2) ++crit.slots;
             }
         }
+        if (crit.slots > 0) {
+            crit.members = top.members;
+            critGroups.push_back(std::move(crit));
+        }
         topKGroups.push_back(std::move(top));
-        if (crit.slots > 0) critGroups.push_back(std::move(crit));
-        i = std::max(i + 1, std::min(hi + 1, lim));
+        runStart = runEnd + 1;
     }
 }
 

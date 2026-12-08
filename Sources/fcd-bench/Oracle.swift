@@ -37,33 +37,29 @@ enum ExactCpuOracle {
     /// differently from the oracle's sort.
     static let tieRelTol: Float = 1.0e-5
 
-    /// Groups the first `lim` entries of distance-sorted `hits` into tie groups, each with every
-    /// in-radius hit at the same distance as a member.
+    /// Splits distance-sorted `hits` into runs of tied distances (neighbours within the tolerance)
+    /// and makes one tie group per run that holds Top-K entries; groups never overlap.
     static func appendTieGroups(
         query: UInt32, hits: [(Float, UInt32)], lim: Int, critR2: Float,
         topKGroups: inout [TieGroup], critGroups: inout [TieGroup]
     ) {
         let n = hits.count
-        var i = 0
-        while i < lim {
-            let d = hits[i].0
-            let tol = d * tieRelTol
-            var lo = i
-            while lo > 0 && d - hits[lo - 1].0 <= tol { lo -= 1 }
-            var hi = i
-            while hi + 1 < n && hits[hi + 1].0 - d <= tol { hi += 1 }
+        var runStart = 0
+        while runStart < lim {
+            var runEnd = runStart
+            while runEnd + 1 < n && hits[runEnd + 1].0 - hits[runEnd].0 <= hits[runEnd].0 * tieRelTol { runEnd += 1 }
             var members = [UInt64]()
             var topSlots = 0, critSlots = 0
-            for j in lo...hi {
+            for j in runStart...runEnd {
                 members.append(packKey(query, hits[j].1))
-                if j >= i && j < lim {
+                if j < lim {
                     topSlots += 1
                     if hits[j].0 < critR2 { critSlots += 1 }
                 }
             }
             topKGroups.append(TieGroup(slots: topSlots, members: members))
             if critSlots > 0 { critGroups.append(TieGroup(slots: critSlots, members: members)) }
-            i = max(i + 1, min(hi + 1, lim))
+            runStart = runEnd + 1
         }
     }
 
