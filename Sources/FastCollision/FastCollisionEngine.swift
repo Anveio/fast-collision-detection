@@ -998,23 +998,20 @@ public final class FastCollisionEngine {
 
     public func detect(positions: [Float], queryRadius: Float? = nil) -> CollisionResult {
         let qR = queryRadius ?? config.queryRadius
-        var vtV = [UInt32](repeating: 0, count: maxVtPairs)
-        var vtF = [UInt32](repeating: 0, count: maxVtPairs)
-        var ee0 = [UInt32](repeating: 0, count: maxEePairs)
-        var ee1 = [UInt32](repeating: 0, count: maxEePairs)
-        let res = positions.withUnsafeBufferPointer { pBuf in
-            detectRaw(
-                positionsPtr: pBuf.baseAddress!,
-                queryRadius: qR,
-                outVtV: &vtV, outVtF: &vtF,
-                outEe0: &ee0, outEe1: &ee1
-            )
+        let res = positions.withUnsafeBufferPointer { positions in
+            detectRaw(positionsPtr: positions.baseAddress!, queryRadius: qR,
+                      outVtV: nil, outVtF: nil, outEe0: nil, outEe1: nil)
+        }
+
+        func copyIDs(_ buffer: MTLBuffer, count: Int) -> [UInt32] {
+            let ids = buffer.contents().assumingMemoryBound(to: UInt32.self)
+            return Array(UnsafeBufferPointer(start: ids, count: count))
         }
         return CollisionResult(
-            vtV: Array(vtV.prefix(res.vtCount)),
-            vtF: Array(vtF.prefix(res.vtCount)),
-            ee0: Array(ee0.prefix(res.eeCount)),
-            ee1: Array(ee1.prefix(res.eeCount)),
+            vtV: copyIDs(bufStandaloneVtV, count: res.vtCount),
+            vtF: copyIDs(bufStandaloneVtF, count: res.vtCount),
+            ee0: copyIDs(bufStandaloneEe0, count: res.eeCount),
+            ee1: copyIDs(bufStandaloneEe1, count: res.eeCount),
             gpuMs: res.gpuMs
         )
     }
