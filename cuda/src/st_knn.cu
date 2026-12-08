@@ -74,7 +74,7 @@ __device__ __forceinline__ float closestEdgeEdgeDistSqFast(
         t = 1.0f;
         s = clamp01((b - c) * invA);
     }
-    const float3 diff = f3_sub(f3_fma(d1, s, p1), f3_fma(d2, t, p2));
+    const float3 diff = f3_sub(f3_fma(d1, s, r), f3_mul(d2, t));
     return f3_dot(diff, diff);
 }
 

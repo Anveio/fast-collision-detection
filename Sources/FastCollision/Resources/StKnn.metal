@@ -129,7 +129,7 @@ inline float closestEdgeEdgeDistSqFast(float3 p1, float3 d1, float a, float invA
         t = 1.0f;
         s = saturate((b - c) * invA);
     }
-    float3 diff = (p1 + d1 * s) - (p2 + d2 * t);
+    float3 diff = fma(d1, s, r) - d2 * t;
     return dot(diff, diff);
 }
 
