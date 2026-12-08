@@ -348,10 +348,11 @@ print("Independent frozen CPU spatial-hash oracle | Median-of-3 GPU timing | 3-s
 
 let scenarios = makeScenarios()
 let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int)] = [
-    ("bvh8 (exact, s=1)",  .bvh8,  2, 1),
-    ("bvh8 (amort, s=2)",  .bvh8,  2, 2),
-    ("st-knn (hash s=2)",  .stKnn, 2, 1),
-    ("st-knn (hash s=1)",  .stKnn, 1, 1),
+    ("bvh8 (exact, s=1)",  .bvh8,     2, 1),
+    ("bvh8 (amort, s=2)",  .bvh8,     2, 2),
+    ("st-knn (hash s=2)",  .stKnn,    2, 1),
+    ("st-knn (hash s=1)",  .stKnn,    1, 1),
+    ("grid-hash (exact)",  .gridHash, 1, 1),
 ]
 var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 var jsonScenes = [[String: Any]]()

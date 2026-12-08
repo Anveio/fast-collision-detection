@@ -154,4 +154,45 @@ cudaError_t launchBvh8(
     cudaStream_t stream
 );
 
+struct GridHashCudaParams {
+    uint32_t vertexCount;
+    uint32_t faceCount;
+    uint32_t edgeCount;
+    uint32_t maxVtPairs;
+    uint32_t maxEePairs;
+    uint32_t hashBuckets;
+    uint32_t hashMask;
+    uint32_t numBlocks;
+    float    invCellF;
+    float    invCellE;
+    float    queryRadiusSq;
+    uint32_t pad0;
+};
+
+cudaError_t launchGridHash(
+    const GridHashCudaParams& u,
+    const float* d_pos,
+    const uint32_t* d_faces,
+    const uint32_t* d_edges,
+    const uint4* d_vertAdj8,
+    uint32_t* d_faceHash,
+    uint32_t* d_edgeHash,
+    uint32_t* d_faceCounts,
+    uint32_t* d_edgeCounts,
+    uint32_t* d_faceOffsets,
+    uint32_t* d_edgeOffsets,
+    uint32_t* d_faceCursor,
+    uint32_t* d_edgeCursor,
+    uint32_t* d_faceBlockSums,
+    uint32_t* d_edgeBlockSums,
+    uint32_t* d_faceSorted,
+    uint32_t* d_edgeSorted,
+    uint32_t* d_counters,
+    uint32_t* d_vtV,
+    uint32_t* d_vtF,
+    uint32_t* d_ee0,
+    uint32_t* d_ee1,
+    cudaStream_t stream
+);
+
 } // namespace fcd
