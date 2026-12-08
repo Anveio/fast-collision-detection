@@ -81,6 +81,22 @@ __device__ __forceinline__ float clamp01(float x) {
     return fminf(1.0f, fmaxf(0.0f, x));
 }
 
+// Coincident corners reduce a face to one segment (or a point).
+__device__ __forceinline__ bool collapsedTriDistSq(float3 a, float3 b, float3 c, float3 p, float& distSq) {
+    const bool abCollapsed = a.x == b.x && a.y == b.y && a.z == b.z;
+    const bool acCollapsed = a.x == c.x && a.y == c.y && a.z == c.z;
+    const bool bcCollapsed = b.x == c.x && b.y == c.y && b.z == c.z;
+    if (!abCollapsed && !acCollapsed && !bcCollapsed) return false;
+
+    const float3 edge = f3_sub(abCollapsed ? c : b, a);
+    const float3 ap = f3_sub(p, a);
+    const float lenSq = f3_dot(edge, edge);
+    const float t = lenSq > 0.0f ? clamp01(f3_dot(ap, edge) / lenSq) : 0.0f;
+    const float3 diff = f3_fma(edge, -t, ap);
+    distSq = f3_dot(diff, diff);
+    return true;
+}
+
 // Warp-level prefix-sum compaction (requires full 32-lane warp arrival; blockDim.x must be a multiple of 32).
 __device__ __forceinline__ void warpReserveSlots(
     uint32_t count,
