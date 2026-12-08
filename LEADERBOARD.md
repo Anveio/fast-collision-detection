@@ -8,7 +8,7 @@ All official entries are verified back-to-back on the maintainer's Apple M5 via 
 |---|---:|---:|---:|---:|---:|---:|---|---|
 | `bvh8 (exact, s=1)` | **5.302 ms** | 98.4% | 91.7% | 97.5% | 86.1% | 0.29x | PASS | `@LuckyIYI`, `@oshapio` (#5), `@jaredmejia` (#6) |
 | `bvh8 (amort, s=2)` | **3.501 ms** | 95.5% | 90.1% | 94.4% | 87.5% | 0.49x | PASS | `@matthewhamilton3141` (#2, #4), `@jaredmejia` (#6) |
-| `st-knn (hash s=2)` | **2.262 ms** | 91.7% | 91.3% | 89.9% | 89.7% | 0.30x | PASS | `@LuckyIYI`, `@vaibhavviswanathan` (#1), `@jaredmejia` (#7), `@oshapio` (#10, #13) |
+| `st-knn (hash s=2)` | **2.184 ms** | 91.6% | 91.2% | 90.1% | 89.6% | 0.30x | PASS | `@LuckyIYI`, `@vaibhavviswanathan` (#1), `@jaredmejia` (#7), `@oshapio` (#10, #13), `@rakhimovv` (#14) |
 | `st-knn (hash s=1)` | **2.400 ms** | 95.8% | 94.3% | 94.1% | 92.7% | 0.31x | PASS | `@LuckyIYI`, `@vaibhavviswanathan` (#1), `@jaredmejia` (#7), `@oshapio` (#10, #13) |
 
 ## NVIDIA CUDA (`Tesla T4`, CUDA 13.0, `--device-only` — PR [#9](https://github.com/LuckyIYI/fast-collision-detection/pull/9))
