@@ -79,7 +79,7 @@ __device__ __forceinline__ float closestEdgeEdgeDistSqFast(
 __global__ void st_cfl_check_kernel(
     StCudaParams u,
     const float* __restrict__ pos,
-    float4* __restrict__ prevPos4,
+    const float4* __restrict__ prevPos4,
     uint32_t* __restrict__ cflFlag,
     uint32_t* __restrict__ pairCounts
 ) {
@@ -91,7 +91,6 @@ __global__ void st_cfl_check_kernel(
     if (v >= u.vertexCount) return;
     const float3 p = readV3(pos, v);
     const float4 prev4 = __ldg(prevPos4 + v);
-    prevPos4[v] = make_float4(p.x, p.y, p.z, 0.0f);
     const float3 dp = f3_sub(p, make_float3(prev4.x, prev4.y, prev4.z));
     if (f3_dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius) {
         atomicExch(cflFlag, 1u);
@@ -267,7 +266,7 @@ __global__ void st_prop_vt_kernel(
             reinterpret_cast<uint4*>(vtCandOut)[v] = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
         } else {
             const float3 p = readV3(pos, v);
-            if (u.doHash == 2u) {
+            if (u.doHash == 2u || (u.doHash == 0u && effDoHash != 0u)) {
                 prevPos4[v] = make_float4(p.x, p.y, p.z, 0.0f);
             }
             const float trackR2 = u.queryRadius * u.queryRadius;

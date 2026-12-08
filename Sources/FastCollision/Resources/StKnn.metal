@@ -151,7 +151,7 @@ kernel void st_patch_cull(
 kernel void st_cfl_check(
     constant StMetalParams& u [[buffer(0)]],
     device const float* pos [[buffer(1)]],
-    device float4* prevPos4 [[buffer(2)]],
+    device const float4* prevPos4 [[buffer(2)]],
     device atomic_uint* cflFlag [[buffer(3)]],
     device atomic_uint* pairCounts [[buffer(4)]],
     uint v [[thread_position_in_grid]]
@@ -162,9 +162,7 @@ kernel void st_cfl_check(
     }
     if (v >= u.vertexCount) return;
     float3 p = readV3(pos, v);
-    float3 prev = prevPos4[v].xyz;
-    prevPos4[v] = float4(p, 0.0f);
-    float3 dp = p - prev;
+    float3 dp = p - prevPos4[v].xyz;
     if (dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius) {
         atomic_store_explicit(&cflFlag[0], 1u, memory_order_relaxed);
     }
@@ -326,7 +324,7 @@ kernel void st_prop_vt(
             ((device uint4*)vtCandOut)[v] = uint4(INVALID_ID);
         } else {
             float3 p = readV3(pos, v);
-            if (u.doHash == 2u) {
+            if (u.doHash == 2u || (u.doHash == 0u && effDoHash != 0u)) {
                 prevPos4[v] = float4(p, 0.0f);
             }
             float trackR2 = u.queryRadius * u.queryRadius;
