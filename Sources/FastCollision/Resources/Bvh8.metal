@@ -1,6 +1,8 @@
 #include <metal_stdlib>
 using namespace metal;
 
+constant float BVH_CREASE_R2 = 0.0024f * 0.0024f;
+
 // 3-Level Morton-Ordered GPU Cluster BVH Baseline (matching NeDO / LBVH architecture)
 // Level 0: Root clusters (each covers up to 64 primitives)
 // Level 1: 8 internal leaf-groups per cluster (each covers up to 8 primitives)
@@ -1052,8 +1054,10 @@ kernel void bvh8_query_both(
                             adj1 = vertAdj8[v * 2u + 1u];
                             adjLoaded = true;
                         }
-                        if (any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc)) continue;
+                        bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
                         float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
+                        // Keep 1-ring pairs inside the crease radius, as StKnn.metal and the oracle do.
+                        if (isAdj && d2 >= BVH_CREASE_R2) continue;
                         if (d2 < r2) {
                             if (topCnt < TOP_K) {
                                 topId[topCnt] = fv.w;
@@ -1184,9 +1188,10 @@ kernel void bvh8_query_both(
                             u1a0 = vertAdj8[u1 * 2u]; u1a1 = vertAdj8[u1 * 2u + 1u];
                             adjLoaded = true;
                         }
-                        if (any(u0a0 == v0) || any(u0a1 == v0) || any(u1a0 == v0) || any(u1a1 == v0) ||
-                            any(u0a0 == v1) || any(u0a1 == v1) || any(u1a0 == v1) || any(u1a1 == v1)) continue;
+                        bool isAdjE = any(u0a0 == v0) || any(u0a1 == v0) || any(u1a0 == v0) || any(u1a1 == v0) ||
+                            any(u0a0 == v1) || any(u0a1 == v1) || any(u1a0 == v1) || any(u1a1 == v1);
                         float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
+                        if (isAdjE && d2 >= BVH_CREASE_R2) continue;
                         if (d2 < r2) {
                             if (topCnt < TOP_K) {
                                 topId[topCnt] = ov.z;
