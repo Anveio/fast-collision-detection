@@ -205,6 +205,8 @@
           <em>P</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp;
           <span style="color:#52525b;"><em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</span>
           &nbsp;&cup;&nbsp;
+          <span style="color:#7c3aed;"><em>R</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</span>
+          &nbsp;&cup;&nbsp;
           <span style="color:#0f766e;">&bigcup;<sub><em>n</em> &isin; <em>N</em><sub><em>Q</em></sub>(<em>q</em>)</sub> <em>C</em><sub><em>t</em>&minus;1</sub><sup>(<em>m</em>)</sup>(<em>n</em>)</span>
           &nbsp;&cup;&nbsp;
           <span style="color:#1d4ed8;"><em>S</em><sub><em>t</em></sub>(<em>q</em>)</span>
@@ -224,11 +226,11 @@
     </div>
 
     <p>
-      Here <em>C</em><sub><em>t</em>&minus;1</sub><sup>(<em>m</em>)</sup>(<em>n</em>) denotes the top-<em>m</em> cached entries of neighbor <em>n</em>, <em>p</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>) is the closest candidate found so far, and <em>A</em><sub><em>t</em></sub>(<em>q</em>) is the active contact set emitted within query radius <em>r</em>.
+      Here <em>R</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) is a fixed-size reverse-neighbor feedback buffer scattered from opposing contacts on substep <em>t</em>&minus;1, <em>C</em><sub><em>t</em>&minus;1</sub><sup>(<em>m</em>)</sup>(<em>n</em>) denotes the top-<em>m</em> cached entries of neighbor <em>n</em>, <em>p</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>) is the closest candidate found so far, and <em>A</em><sub><em>t</em></sub>(<em>q</em>) is the active contact set emitted within query radius <em>r</em>.
       Crucially, <em>C</em><sub><em>t</em></sub>(<em>q</em>) retains candidates across substeps even as surfaces slide, fold, or temporarily separate.
     </p>
 
-    <h2>2. The Four Proposal / Sampling Operators</h2>
+    <h2>2. The Five Proposal / Sampling Operators</h2>
     <div class="samplers">
       <div class="sampler-card">
         <div class="tag"><span class="dot" style="background:#71717a;"></span>1. Temporal Reuse &mdash; <em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</div>
@@ -245,6 +247,10 @@
       <div class="sampler-card">
         <div class="tag"><span class="dot" style="background:#ea580c;"></span>4. Target-Mesh Adjacency &mdash; <em>N</em><sub><em>T</em></sub>(<em>p</em><sup>*</sup>)</div>
         <p>Expands 1-ring adjacent faces/edges around the current closest hit <em>p</em><sup>*</sup> on the opposing surface, tracking sliding contacts smoothly without needing a spatial query.</p>
+      </div>
+      <div class="sampler-card" style="grid-column: 1 / -1;">
+        <div class="tag"><span class="dot" style="background:#7c3aed;"></span>5. Diversity-Preserving Reverse-Neighbor Feedback &mdash; <em>R</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</div>
+        <p>Inspired by NN-Descent and GPU CAGRA reverse-edge construction, proximity is made symmetric across substeps at O(1) bounded cost. In VT, when vertex <em>v</em> finds a close triangle (<em>a</em>, <em>b</em>, <em>c</em>), it scatters up to two incident faces of <em>v</em> into the target corners' self-clearing <span class="mono">uint4</span> reverse buffers&mdash;partitioning opposing-surface hits (slots 0&ndash;2, also prioritized in slot 0 for 1-seed Graph-JFA) from local 1-ring crease hits (slot 3) so tight self-folds cannot overwrite opposing-sheet discoveries. In EE, whenever a larger-ID edge <em>e</em> encounters a canonical lower-ID neighbor <em>f</em><sub><em>e</em></sub> &lt; <em>e</em> during VT-derived, midpoint-hash, or target-adjacency tests, it scatters <em>e</em> to <em>f</em><sub><em>e</em></sub>'s reverse buffer instead of discarding the discovery.</p>
       </div>
     </div>
 
@@ -475,6 +481,11 @@
           <td><strong>Temporal reuse</strong></td>
           <td>Vectorized <span class="mono">uint4</span> (<span class="mono">K=4</span>) ping-pong cache <span class="mono">CandA &harr; CandB</span>; zero-work early-out when <span class="mono">doHash==0 &amp;&amp; !hasSeed</span></td>
           <td>Every substep</td>
+        </tr>
+        <tr>
+          <td><strong>Reverse-neighbor feedback</strong></td>
+          <td>Self-clearing <span class="mono">uint4</span> ping-pong buffers <span class="mono">vtRevA &harr; vtRevB</span> &amp; <span class="mono">eeRevA &harr; eeRevB</span>. VT scatters <span class="mono">vertFace2[v]</span> (non-local &rarr; slots 0&ndash;2, local crease opposite corner &rarr; slot 3) and prioritizes the closest non-local hit in slot 0 for 1-seed JFA. EE scatters canonical <span class="mono">fe &lt; e</span> discoveries from VT-derived faces, midpoint hash probes, and <span class="mono">edgeAdj8</span> expansion</td>
+          <td>Every substep (self-cleared on read; zero extra dispatches)</td>
         </tr>
         <tr>
           <td><strong>Query-mesh propagation</strong></td>

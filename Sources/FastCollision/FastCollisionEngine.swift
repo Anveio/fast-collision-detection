@@ -165,6 +165,7 @@ public final class FastCollisionEngine {
     private let bufFaceAdj4: MTLBuffer
     private let bufFaceEdges: MTLBuffer
     private let bufEdgeAdj8: MTLBuffer
+    private let bufVertFace2: MTLBuffer
 
     // ST-kNN state buffers
     private let hashBuckets: UInt32
@@ -174,6 +175,10 @@ public final class FastCollisionEngine {
     private let bufVtCandB: MTLBuffer
     private let bufEeCandA: MTLBuffer
     private let bufEeCandB: MTLBuffer
+    private let bufVtRevA: MTLBuffer
+    private let bufVtRevB: MTLBuffer
+    private let bufEeRevA: MTLBuffer
+    private let bufEeRevB: MTLBuffer
     private let bufStPrevPos4: MTLBuffer
     private let bufStCflFlag: MTLBuffer
     private let bufStDoHashFlag: MTLBuffer
@@ -310,6 +315,7 @@ public final class FastCollisionEngine {
         bufFaceAdj4   = Self.makeBuf(device, mesh.faceAdj4)
         bufFaceEdges  = Self.makeBuf(device, mesh.faceEdges)
         bufEdgeAdj8   = Self.makeBuf(device, mesh.edgeAdj8)
+        bufVertFace2  = Self.makeBuf(device, mesh.vertFace2)
 
         // ST-kNN buffers
         var hb: UInt32 = 16384
@@ -322,6 +328,10 @@ public final class FastCollisionEngine {
         bufVtCandB       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
         bufEeCandA        = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
         bufEeCandB        = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
+        bufVtRevA         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
+        bufVtRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
+        bufEeRevA         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
+        bufEeRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
         bufStPrevPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
         bufStCflFlag      = Self.makeZeroBuf(device, 16)
         bufStDoHashFlag   = Self.makeZeroBuf(device, 16)
@@ -477,6 +487,10 @@ public final class FastCollisionEngine {
         memset(bufVtCandB.contents(), 0xFF, v * 4 * 4)
         memset(bufEeCandA.contents(), 0xFF, e * 4 * 4)
         memset(bufEeCandB.contents(), 0xFF, e * 4 * 4)
+        memset(bufVtRevA.contents(), 0xFF, v * 4 * 4)
+        memset(bufVtRevB.contents(), 0xFF, v * 4 * 4)
+        memset(bufEeRevA.contents(), 0xFF, e * 4 * 4)
+        memset(bufEeRevB.contents(), 0xFF, e * 4 * 4)
         memset(bufBvh8FastFlag.contents(), 0, 16)
         memset(bufStCflFlag.contents(), 0, 16)
         memset(bufStDoHashFlag.contents(), 0, 16)
@@ -799,10 +813,14 @@ public final class FastCollisionEngine {
         stepCounter &+= 1
 
         let ping = (curDetect & 1) == 0
-        let vtIn  = ping ? bufVtCandA : bufVtCandB
-        let vtOut = ping ? bufVtCandB : bufVtCandA
-        let eeIn  = ping ? bufEeCandA : bufEeCandB
-        let eeOut = ping ? bufEeCandB : bufEeCandA
+        let vtIn     = ping ? bufVtCandA : bufVtCandB
+        let vtOut    = ping ? bufVtCandB : bufVtCandA
+        let eeIn     = ping ? bufEeCandA : bufEeCandB
+        let eeOut    = ping ? bufEeCandB : bufEeCandA
+        let vtRevIn  = ping ? bufVtRevA : bufVtRevB
+        let vtRevOut = ping ? bufVtRevB : bufVtRevA
+        let eeRevIn  = ping ? bufEeRevA : bufEeRevB
+        let eeRevOut = ping ? bufEeRevB : bufEeRevA
 
         let clearThreads = (Int(hashBuckets) + 3) / 4
         let clearTg = (clearThreads + 255) / 256
@@ -892,6 +910,9 @@ public final class FastCollisionEngine {
         enc.setBuffer(vtPairF, offset: 0, index: 11)
         enc.setBuffer(bufStPrevPos4, offset: 0, index: 12)
         enc.setBuffer(bufStDoHashFlag, offset: 0, index: 13)
+        enc.setBuffer(bufVertFace2, offset: 0, index: 14)
+        enc.setBuffer(vtRevIn, offset: 0, index: 15)
+        enc.setBuffer(vtRevOut, offset: 0, index: 16)
         enc.dispatchThreadgroups(MTLSize(width: (v + 127) / 128, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         enc.memoryBarrier(scope: .buffers)
@@ -912,6 +933,8 @@ public final class FastCollisionEngine {
         enc.setBuffer(bufFaceHashCount, offset: 0, index: 12)
         enc.setBuffer(bufFaceHashSlots, offset: 0, index: 13)
         enc.setBuffer(bufStDoHashFlag, offset: 0, index: 14)
+        enc.setBuffer(eeRevIn, offset: 0, index: 15)
+        enc.setBuffer(eeRevOut, offset: 0, index: 16)
         enc.dispatchThreadgroups(MTLSize(width: (e + 127) / 128, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         return true

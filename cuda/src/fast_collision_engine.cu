@@ -103,6 +103,7 @@ public:
     uint32_t* d_faceAdj4 = nullptr;
     uint32_t* d_faceEdges = nullptr;
     uint32_t* d_edgeAdj8 = nullptr;
+    uint32_t* d_vertFace2 = nullptr;
 
     // ST-kNN state buffers
     uint32_t* d_faceHashCount = nullptr;
@@ -111,6 +112,10 @@ public:
     uint32_t* d_vtCandB = nullptr;
     uint32_t* d_eeCandA = nullptr;
     uint32_t* d_eeCandB = nullptr;
+    uint32_t* d_vtRevA = nullptr;
+    uint32_t* d_vtRevB = nullptr;
+    uint32_t* d_eeRevA = nullptr;
+    uint32_t* d_eeRevB = nullptr;
     float4*   d_stPrevPos4 = nullptr;
     uint32_t* d_stCflFlag = nullptr;
     uint32_t* d_stDoHashFlag = nullptr;
@@ -197,6 +202,7 @@ public:
         d_faceAdj4   = uploadDevice(mesh.faceAdj4);
         d_faceEdges  = uploadDevice(mesh.faceEdges);
         d_edgeAdj8   = uploadDevice(mesh.edgeAdj8);
+        d_vertFace2  = uploadDevice(mesh.vertFace2);
 
         std::vector<uint4> vertAdj4(static_cast<size_t>(v) * 2);
         for (uint32_t i = 0; i < v; ++i) {
@@ -221,6 +227,10 @@ public:
         d_vtCandB       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
         d_eeCandA       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
         d_eeCandB       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
+        d_vtRevA        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
+        d_vtRevB        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
+        d_eeRevA        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
+        d_eeRevB        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
         d_stPrevPos4    = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
         d_stCflFlag     = allocZeroDevice<uint32_t>(1);
         d_stDoHashFlag  = allocZeroDevice<uint32_t>(1);
@@ -329,8 +339,9 @@ public:
         cudaHostAlloc(&h_pinnedCounters, 16 * sizeof(uint32_t), cudaHostAllocDefault);
 
         if (!d_faces || !d_edges || !d_vertGraph8 || !d_vertAdj8 || !d_faceAdj4 ||
-            !d_faceEdges || !d_edgeAdj8 || !d_faceHashCount || !d_faceHashSlots ||
+            !d_faceEdges || !d_edgeAdj8 || !d_vertFace2 || !d_faceHashCount || !d_faceHashSlots ||
             !d_vtCandA || !d_vtCandB || !d_eeCandA || !d_eeCandB ||
+            !d_vtRevA || !d_vtRevB || !d_eeRevA || !d_eeRevB ||
             !d_stPrevPos4 || !d_stCflFlag || !d_stDoHashFlag ||
             !d_bvh8FaceVerts || !d_bvh8EdgeVerts || !d_bvh8VertOrder ||
             !d_bvh8FaceNodes || !d_bvh8EdgeNodes ||
@@ -363,12 +374,17 @@ public:
         cudaFree(d_faceAdj4);
         cudaFree(d_faceEdges);
         cudaFree(d_edgeAdj8);
+        cudaFree(d_vertFace2);
         cudaFree(d_faceHashCount);
         cudaFree(d_faceHashSlots);
         cudaFree(d_vtCandA);
         cudaFree(d_vtCandB);
         cudaFree(d_eeCandA);
         cudaFree(d_eeCandB);
+        cudaFree(d_vtRevA);
+        cudaFree(d_vtRevB);
+        cudaFree(d_eeRevA);
+        cudaFree(d_eeRevB);
         cudaFree(d_stPrevPos4);
         cudaFree(d_stCflFlag);
         cudaFree(d_stDoHashFlag);
@@ -419,6 +435,10 @@ public:
         cudaMemsetAsync(d_vtCandB, 0xFF, vtBytes, stream);
         cudaMemsetAsync(d_eeCandA, 0xFF, eeBytes, stream);
         cudaMemsetAsync(d_eeCandB, 0xFF, eeBytes, stream);
+        cudaMemsetAsync(d_vtRevA, 0xFF, vtBytes, stream);
+        cudaMemsetAsync(d_vtRevB, 0xFF, vtBytes, stream);
+        cudaMemsetAsync(d_eeRevA, 0xFF, eeBytes, stream);
+        cudaMemsetAsync(d_eeRevB, 0xFF, eeBytes, stream);
         cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream);
         cudaMemsetAsync(d_bvh8FastFlag, 0, sizeof(uint32_t), stream);
         cudaMemsetAsync(d_stCflFlag, 0, sizeof(uint32_t), stream);
@@ -542,18 +562,23 @@ public:
         stU.doHash      = doHash;
 
         const bool ping = (curDetect & 1u) == 0u;
-        const uint32_t* vtIn  = ping ? d_vtCandA : d_vtCandB;
-        uint32_t*       vtOut = ping ? d_vtCandB : d_vtCandA;
-        const uint32_t* eeIn  = ping ? d_eeCandA : d_eeCandB;
-        uint32_t*       eeOut = ping ? d_eeCandB : d_eeCandA;
+        const uint32_t* vtIn     = ping ? d_vtCandA : d_vtCandB;
+        uint32_t*       vtOut    = ping ? d_vtCandB : d_vtCandA;
+        const uint32_t* eeIn     = ping ? d_eeCandA : d_eeCandB;
+        uint32_t*       eeOut    = ping ? d_eeCandB : d_eeCandA;
+        uint32_t*       vtRevIn  = ping ? d_vtRevA : d_vtRevB;
+        uint32_t*       vtRevOut = ping ? d_vtRevB : d_vtRevA;
+        uint32_t*       eeRevIn  = ping ? d_eeRevA : d_eeRevB;
+        uint32_t*       eeRevOut = ping ? d_eeRevB : d_eeRevA;
 
         const cudaError_t err = launchStKnn(
             stU, cflCheck,
             d_pos, d_stPrevPos4, d_stCflFlag, d_stDoHashFlag,
             d_faces, d_edges,
-            d_vertGraph8, d_faceAdj4, d_faceEdges, d_edgeAdj8,
+            d_vertGraph8, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
             d_faceHashCount, d_faceHashSlots,
             vtIn, vtOut, eeIn, eeOut,
+            vtRevIn, vtRevOut, eeRevIn, eeRevOut,
             d_counters, d_vtV, d_vtF, d_ee0, d_ee1,
             targetStream
         );

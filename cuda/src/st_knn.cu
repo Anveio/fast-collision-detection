@@ -210,7 +210,7 @@ __device__ __forceinline__ bool isInRing6(uint32_t x, const uint32_t* ring6) {
 __device__ __forceinline__ void evalFaceCand(
     uint32_t v, float3 p, const uint32_t* ring6, uint32_t f,
     const float* __restrict__ pos, const uint32_t* __restrict__ faces,
-    uint32_t* bestId, float* bestD2, uint32_t& worstIdx, float& worstD2
+    uint32_t* bestId, float* bestD2, bool* bestLocal, uint32_t& worstIdx, float& worstD2
 ) {
     if (f == INVALID_ID || alreadyInTopK(f, bestId)) return;
     const uint32_t fo = f * 3u;
@@ -230,9 +230,9 @@ __device__ __forceinline__ void evalFaceCand(
     const float d2 = triangleDistSq(a, b, c, p);
     if (d2 < worstD2) {
         // Only a candidate entering Top-4 can be rejected by the crease guard.
-        if ((gap2 > LOCAL_CREASE_R2 || d2 > LOCAL_CREASE_R2) &&
-            (isInRing6(la, ring6) || isInRing6(lb, ring6) ||
-             isInRing6(lc, ring6))) return;
+        const bool isLocal = isInRing6(la, ring6) || isInRing6(lb, ring6) || isInRing6(lc, ring6);
+        if (isLocal && (gap2 > LOCAL_CREASE_R2 || d2 > LOCAL_CREASE_R2)) return;
+        bestLocal[worstIdx] = isLocal;
         tryInsertTopK(f, d2, bestId, bestD2, worstIdx, worstD2);
     }
 }
@@ -252,7 +252,10 @@ __global__ void st_prop_vt_kernel(
     uint32_t* __restrict__ vtPairV,
     uint32_t* __restrict__ vtPairF,
     float4* __restrict__ prevPos4,
-    const uint32_t* __restrict__ doHashFlag
+    const uint32_t* __restrict__ doHashFlag,
+    const uint32_t* __restrict__ vertFace2,
+    uint32_t* __restrict__ vtRevIn,
+    uint32_t* __restrict__ vtRevOut
 ) {
     const uint32_t v = blockIdx.x * blockDim.x + threadIdx.x;
     uint32_t emitF[CAND_K];
@@ -261,12 +264,17 @@ __global__ void st_prop_vt_kernel(
     if (v < u.vertexCount) {
         const uint32_t effDoHash = (u.doHash != 0u) ? 1u : (doHashFlag ? *doHashFlag : 0u);
         const uint4 own = reinterpret_cast<const uint4*>(vtCandIn)[v];
+        const uint4 rev = reinterpret_cast<uint4*>(vtRevIn)[v];
+        const bool hasRev = (rev.x != INVALID_ID) || (rev.y != INVALID_ID) || (rev.z != INVALID_ID) || (rev.w != INVALID_ID);
+        if (hasRev) {
+            reinterpret_cast<uint4*>(vtRevIn)[v] = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
+        }
         const uint4* vg4 = reinterpret_cast<const uint4*>(vertGraph8);
         const uint4 g0 = __ldg(vg4 + v * 2u);
         const uint4 g1 = __ldg(vg4 + v * 2u + 1u);
         const uint32_t ring6[6] = { g0.x, g0.y, g0.z, g0.w, g1.x, g1.y };
         uint32_t nbr0[6];
-        bool hasSeed = (own.x != INVALID_ID);
+        bool hasSeed = (own.x != INVALID_ID) || hasRev;
         #pragma unroll
         for (uint32_t k = 0u; k < 6u; ++k) {
             const uint32_t nv = ring6[k];
@@ -285,25 +293,35 @@ __global__ void st_prop_vt_kernel(
 
             uint32_t bestId[CAND_K];
             float bestD2[CAND_K];
+            bool bestLocal[CAND_K];
             #pragma unroll
             for (uint32_t k = 0u; k < CAND_K; ++k) {
                 bestId[k] = INVALID_ID;
                 bestD2[k] = trackR2;
+                bestLocal[k] = false;
             }
             uint32_t worstIdx = 0u;
             float worstD2 = trackR2;
 
             // 1) Own temporal candidates
-            evalFaceCand(v, p, ring6, own.x, pos, faces, bestId, bestD2, worstIdx, worstD2);
-            evalFaceCand(v, p, ring6, own.y, pos, faces, bestId, bestD2, worstIdx, worstD2);
-            evalFaceCand(v, p, ring6, own.z, pos, faces, bestId, bestD2, worstIdx, worstD2);
-            evalFaceCand(v, p, ring6, own.w, pos, faces, bestId, bestD2, worstIdx, worstD2);
+            evalFaceCand(v, p, ring6, own.x, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            evalFaceCand(v, p, ring6, own.y, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            evalFaceCand(v, p, ring6, own.z, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            evalFaceCand(v, p, ring6, own.w, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+
+            // 1b) NN-Descent / CAGRA reverse-neighbor feedback (slots 0..2 non-local, slot 3 local crease)
+            if (hasRev) {
+                evalFaceCand(v, p, ring6, rev.x, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, ring6, rev.y, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, ring6, rev.z, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, ring6, rev.w, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            }
 
             // 2) Pull one temporal seed from each one-ring vertex neighbor.
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
                 if (nbr0[k] != INVALID_ID) {
-                    evalFaceCand(v, p, ring6, nbr0[k], pos, faces, bestId, bestD2, worstIdx, worstD2);
+                    evalFaceCand(v, p, ring6, nbr0[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
                 }
             }
 
@@ -324,7 +342,7 @@ __global__ void st_prop_vt_kernel(
                             cnt = cnt < HASH_SLOTS_VT ? cnt : HASH_SLOTS_VT;
                             const uint32_t hBase = h * 8u;
                             for (uint32_t s = 0u; s < cnt; ++s) {
-                                evalFaceCand(v, p, ring6, __ldg(faceHashSlots + hBase + s), pos, faces, bestId, bestD2, worstIdx, worstD2);
+                                evalFaceCand(v, p, ring6, __ldg(faceHashSlots + hBase + s), pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
                             }
                         }
                     }
@@ -341,18 +359,28 @@ __global__ void st_prop_vt_kernel(
                 const uint32_t neighbors[4] = {adjacent.x, adjacent.y, adjacent.z, adjacent.w};
                 #pragma unroll
                 for (uint32_t k = 0u; k < 4u; ++k) {
-                    evalFaceCand(v, p, ring6, neighbors[k], pos, faces, bestId, bestD2, worstIdx, worstD2);
+                    evalFaceCand(v, p, ring6, neighbors[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
                 }
             }
+            // CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
+            // in slot 0 so 1-seed Graph-JFA (nbr0) propagates opposing-sheet contacts across tight creases,
+            // while keeping the closest remaining candidate (e.g. a 1-ring crease) in slot 1 for EE scatter.
             uint32_t min0 = 0u;
+            uint32_t bestNL = INVALID_ID;
+            float bestNLD2 = trackR2;
             #pragma unroll
-            for (uint32_t k = 1u; k < CAND_K; ++k) {
+            for (uint32_t k = 0u; k < CAND_K; ++k) {
                 if (bestD2[k] < bestD2[min0]) min0 = k;
+                if (bestId[k] != INVALID_ID && !bestLocal[k] && bestD2[k] < bestNLD2) {
+                    bestNLD2 = bestD2[k];
+                    bestNL = k;
+                }
             }
+            if (bestNL != INVALID_ID) min0 = bestNL;
             if (min0 != 0u) {
-                const uint32_t tid = bestId[0]; const float td = bestD2[0];
-                bestId[0] = bestId[min0]; bestD2[0] = bestD2[min0];
-                bestId[min0] = tid; bestD2[min0] = td;
+                const uint32_t tid = bestId[0]; const float td = bestD2[0]; const bool tl = bestLocal[0];
+                bestId[0] = bestId[min0]; bestD2[0] = bestD2[min0]; bestLocal[0] = bestLocal[min0];
+                bestId[min0] = tid; bestD2[min0] = td; bestLocal[min0] = tl;
             }
             uint32_t min1 = 1u;
             #pragma unroll
@@ -360,12 +388,59 @@ __global__ void st_prop_vt_kernel(
                 if (bestD2[k] < bestD2[min1]) min1 = k;
             }
             if (min1 != 1u) {
-                const uint32_t tid = bestId[1]; const float td = bestD2[1];
-                bestId[1] = bestId[min1]; bestD2[1] = bestD2[min1];
-                bestId[min1] = tid; bestD2[min1] = td;
+                const uint32_t tid = bestId[1]; const float td = bestD2[1]; const bool tl = bestLocal[1];
+                bestId[1] = bestId[min1]; bestD2[1] = bestD2[min1]; bestLocal[1] = bestLocal[min1];
+                bestId[min1] = tid; bestD2[min1] = td; bestLocal[min1] = tl;
             }
 
             reinterpret_cast<uint4*>(vtCandOut)[v] = make_uint4(bestId[0], bestId[1], bestId[2], bestId[3]);
+
+            // 5) Diversity-preserving NN-Descent / CAGRA reverse-neighbor scatter:
+            //    Non-local hits scatter to opposing vertices' slots 0..2; local crease hits scatter only to
+            //    their non-adjacent opposite corner's dedicated slot 3 so creases never stomp opposing-sheet hints.
+            if (bestId[0] != INVALID_ID) {
+                const uint2 vf = __ldg(reinterpret_cast<const uint2*>(vertFace2) + v);
+                const uint32_t myF0 = vf.x;
+                if (myF0 != INVALID_ID) {
+                    const uint32_t myF1 = (vf.y != INVALID_ID) ? vf.y : myF0;
+                    const uint32_t baseSlot = ((v * 2654435761u) + u.detectCount) % 3u;
+                    uint32_t nlDone = 0u;
+                    uint32_t nlSlot = baseSlot;
+                    uint32_t corner = (v + u.detectCount) % 3u;
+                    #pragma unroll
+                    for (uint32_t k = 0u; k < CAND_K; ++k) {
+                        const uint32_t fk = bestId[k];
+                        if (fk == INVALID_ID) continue;
+                        const uint32_t fo = fk * 3u;
+                        if (!bestLocal[k]) {
+                            if (nlDone == 0u) {
+                                const uint32_t s0 = baseSlot;
+                                const uint32_t s1 = (s0 == 2u) ? 0u : (s0 + 1u);
+                                const uint32_t s2 = (s1 == 2u) ? 0u : (s1 + 1u);
+                                vtRevOut[__ldg(faces + fo)      * 4u + s0] = myF0;
+                                vtRevOut[__ldg(faces + fo + 1u) * 4u + s1] = myF1;
+                                vtRevOut[__ldg(faces + fo + 2u) * 4u + s2] = myF0;
+                                nlSlot = s1;
+                            } else {
+                                const uint32_t tv = __ldg(faces + fo + corner);
+                                vtRevOut[tv * 4u + nlSlot] = ((nlDone & 1u) != 0u) ? myF1 : myF0;
+                                nlSlot = (nlSlot == 2u) ? 0u : (nlSlot + 1u);
+                                corner = (corner == 2u) ? 0u : (corner + 1u);
+                            }
+                            ++nlDone;
+                        } else {
+                            // Local crease triangle: only scatter to a corner outside v's 1-ring (dedicated slot 3)
+                            const uint32_t fa = __ldg(faces + fo);
+                            const uint32_t fb = __ldg(faces + fo + 1u);
+                            const uint32_t fc = __ldg(faces + fo + 2u);
+                            const uint32_t oppV = !isInRing6(fa, ring6) ? fa : (!isInRing6(fb, ring6) ? fb : (!isInRing6(fc, ring6) ? fc : INVALID_ID));
+                            if (oppV != INVALID_ID) {
+                                vtRevOut[oppV * 4u + 3u] = (((k + u.detectCount) & 1u) != 0u) ? myF1 : myF0;
+                            }
+                        }
+                    }
+                }
+            }
             #pragma unroll
             for (uint32_t k = 0u; k < CAND_K; ++k) {
                 const uint32_t fid = bestId[k];
@@ -434,7 +509,9 @@ __global__ void st_prop_ee_kernel(
     const uint32_t* __restrict__ vertGraph8,
     const uint32_t* __restrict__ faceHashCount,
     const uint32_t* __restrict__ faceHashSlots,
-    const uint32_t* __restrict__ doHashFlag
+    const uint32_t* __restrict__ doHashFlag,
+    uint32_t* __restrict__ eeRevIn,
+    uint32_t* __restrict__ eeRevOut
 ) {
     const uint32_t e = blockIdx.x * blockDim.x + threadIdx.x;
     uint32_t emitE[CAND_K];
@@ -448,10 +525,15 @@ __global__ void st_prop_ee_kernel(
         const uint4 vt0 = reinterpret_cast<const uint4*>(vtCandOut)[u0];
         const uint4 vt1 = reinterpret_cast<const uint4*>(vtCandOut)[u1];
         const uint4 own = reinterpret_cast<const uint4*>(eeCandIn)[e];
+        const uint4 revE = reinterpret_cast<uint4*>(eeRevIn)[e];
+        const bool hasRevE = (revE.x != INVALID_ID) || (revE.y != INVALID_ID) || (revE.z != INVALID_ID) || (revE.w != INVALID_ID);
+        if (hasRevE) {
+            reinterpret_cast<uint4*>(eeRevIn)[e] = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
+        }
         const uint32_t gBase = e * 8u;
         uint32_t nbrE[6] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
         uint32_t nbrC[6] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
-        bool hasSeed = (own.x != INVALID_ID) || (vt0.x != INVALID_ID) || (vt1.x != INVALID_ID);
+        bool hasSeed = (own.x != INVALID_ID) || (vt0.x != INVALID_ID) || (vt1.x != INVALID_ID) || hasRevE;
         #pragma unroll
         for (uint32_t k = 0u; k < 6u; ++k) {
             const uint32_t ne = __ldg(edgeAdj8 + gBase + k);
@@ -506,8 +588,11 @@ __global__ void st_prop_ee_kernel(
                 }
             }
 
-            // 3) VT-Face-Derived EE: test the 3 edges of each unique face in vtCandOut[u0] U vtCandOut[u1]
+            // 3) VT-Face-Derived EE: test the 3 edges of each unique face in vtCandOut[u0] U vtCandOut[u1].
+            //    When a face edge fe < e (canonical owner is fe, not e), scatter reverse hint e -> eeRevOut[fe]
+            //    instead of discarding the discovery.
             const uint32_t candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
+            const uint32_t eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
             #pragma unroll
             for (uint32_t i = 0u; i < 8u; ++i) {
                 const uint32_t f = candFaces[i];
@@ -519,9 +604,15 @@ __global__ void st_prop_ee_kernel(
                 }
                 if (dup) continue;
                 const uint32_t feBase = f * 3u;
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 0u), pos, edges, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 1u), pos, edges, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 2u), pos, edges, bestId, bestD2, worstIdx, worstD2);
+                #pragma unroll
+                for (uint32_t k = 0u; k < 3u; ++k) {
+                    const uint32_t fe = __ldg(faceEdges + feBase + k);
+                    if (fe < e) {
+                        eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)] = e;
+                    } else {
+                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    }
+                }
             }
 
             // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
@@ -538,13 +629,28 @@ __global__ void st_prop_ee_kernel(
                 const uint32_t hBase = h * 8u;
                 for (uint32_t s = 0u; s < cnt; ++s) {
                     const uint32_t feBase = __ldg(faceHashSlots + hBase + s) * 3u;
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 0u), pos, edges, bestId, bestD2, worstIdx, worstD2);
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 1u), pos, edges, bestId, bestD2, worstIdx, worstD2);
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 2u), pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    #pragma unroll
+                    for (uint32_t k = 0u; k < 3u; ++k) {
+                        const uint32_t fe = __ldg(faceEdges + feBase + k);
+                        if (fe < e) {
+                            eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)] = e;
+                        } else {
+                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                        }
+                    }
                 }
             }
 
-            // 4) Post-JFA 1-ring edge expansion around closest edge
+            // 3c) NN-Descent / CAGRA reverse-neighbor feedback (evaluated after step 3b so midpoint
+            //     bucket seeding still runs when an edge has open slots before reverse hints arrive)
+            if (hasRevE) {
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
+            }
+
+            // 4) Post-JFA 1-ring edge expansion around closest edge (with canonical reverse scatter for ne < e)
             uint32_t min0 = 0u;
             #pragma unroll
             for (uint32_t k = 1u; k < CAND_K; ++k) {
@@ -557,7 +663,11 @@ __global__ void st_prop_ee_kernel(
                 for (uint32_t k = 0u; k < 4u; ++k) {
                     const uint32_t ne = __ldg(edgeAdj8 + sBase + k);
                     if (ne == INVALID_ID) break;
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    if (ne < e) {
+                        eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)] = e;
+                    } else {
+                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    }
                 }
                 #pragma unroll
                 for (uint32_t k = 0u; k < CAND_K; ++k) {
@@ -613,12 +723,17 @@ cudaError_t launchStKnn(
     const uint32_t* d_faceAdj4,
     const uint32_t* d_faceEdges,
     const uint32_t* d_edgeAdj8,
+    const uint32_t* d_vertFace2,
     uint32_t* d_faceHashCount,
     uint32_t* d_faceHashSlots,
     const uint32_t* d_vtCandIn,
     uint32_t* d_vtCandOut,
     const uint32_t* d_eeCandIn,
     uint32_t* d_eeCandOut,
+    uint32_t* d_vtRevIn,
+    uint32_t* d_vtRevOut,
+    uint32_t* d_eeRevIn,
+    uint32_t* d_eeRevOut,
     uint32_t* d_pairCounts,
     uint32_t* d_vtPairV,
     uint32_t* d_vtPairF,
@@ -652,7 +767,8 @@ cudaError_t launchStKnn(
             d_faceHashCount, d_faceHashSlots,
             d_vtCandIn, d_vtCandOut,
             d_pairCounts, d_vtPairV, d_vtPairF,
-            d_stPrevPos4, d_stDoHashFlag
+            d_stPrevPos4, d_stDoHashFlag,
+            d_vertFace2, d_vtRevIn, d_vtRevOut
         );
     }
 
@@ -664,7 +780,8 @@ cudaError_t launchStKnn(
             d_eeCandIn, d_eeCandOut,
             d_pairCounts, d_eePair0, d_eePair1,
             d_vertGraph8, d_faceHashCount, d_faceHashSlots,
-            d_stDoHashFlag
+            d_stDoHashFlag,
+            d_eeRevIn, d_eeRevOut
         );
     }
     return cudaGetLastError();
