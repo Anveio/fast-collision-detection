@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  build-and-check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build SwiftPM targets (FastCollision, FastCollisionC, fcd-bench)
+        run: swift build -c release
+
+      - name: Verify Python bindings syntax
+        run: python3 -m py_compile python/fast_collision.py python/bench_temporal.py
+
+      - name: Check C header compiles cleanly
+        run: clang -fsyntax-only -std=c99 -Wall -Wextra include/fast_collision.h
+
+      - name: Guard frozen oracle on PRs
+        if: github.event_name == 'pull_request'
+        run: |
+          CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+          echo "Changed files:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -qE '^Sources/fcd-bench/(Oracle|main)\.swift$'; then
+            echo "::warning::This PR modifies the frozen benchmark/oracle files. Maintainer review required."
+          fi

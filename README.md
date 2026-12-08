@@ -1,15 +1,17 @@
 # FastCollision (`st-knn` vs. `bvh8` on Apple Metal)
 
+![ST-kNN Pipeline](docs/st_knn_fig1.svg)
+
 A standalone, zero-dependency GPU self-collision detection module & **crowdsourced open benchmark** for deformable meshes and cloth on Apple Silicon (Metal 3/4):
 
 - **`st-knn`** (*Spatio-Temporal k-NN*): Graph-JFA Top-K temporal propagation + alternating lossy rotating spatial hash sampler. Read the 1-page mini-paper: **[docs/st_knn_paper.html](docs/st_knn_paper.html)**.
 - **`bvh8`** (*Newton-Style 8-Wide BVH8*): 96-byte conservative FP16 8-wide GPU BVH8 with component-aware spatial-median splits and 3-dispatch fused refit + query.
 
-> **Crowdsourced Paper Experiment:** Want to become a co-author? Ship a PR that improves speed or quality of either `st-knn` or `bvh8`, adds a stronger baseline, or fixes a bug. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the rules — no need to DM, just paste your `bash scripts/score.sh` output in a PR!
+> **Crowdsourced Paper Experiment:** Want to become a co-author? Ship a PR that improves speed or quality of either `st-knn` or `bvh8`, adds a stronger baseline, or fixes a bug. See **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[AUTHORS.md](AUTHORS.md)** — no need to DM, just paste your `bash scripts/score.sh` output in a PR!
 
 ---
 
-## 1-Command Scoreboard (~8 seconds, Zero Dependencies)
+## 1-Command Scoreboard (~10 seconds, Zero Dependencies)
 
 ```bash
 git clone https://github.com/LuckyIYI/fast-collision-detection
@@ -17,20 +19,20 @@ cd fast-collision-detection
 bash scripts/score.sh
 ```
 
-Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift`) across **4 dynamic over-time trajectories** (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `32K Two-Layer Shear`), reporting hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
+Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift`) across **5 dynamic over-time trajectories** (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`), reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
 
-### Current Baseline Scoreboard (`Apple M5`)
+### Current Baseline Scoreboard (`Apple M5` — see [LEADERBOARD.md](LEADERBOARD.md))
 
-| Backend | Sum GPU ms (4 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
+| Backend | Sum GPU ms (5 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---:|---:|---:|---:|---:|---:|---|
-| `bvh8 (exact, s=1)` | **2.791 ms** | 95.6% | 90.1% | 95.8% | 85.3% | 0.31x | PASS |
-| `bvh8 (amort, s=2)` | **1.572 ms** | 81.7% | 71.8% | 81.2% | 72.1% | 0.31x | WARN |
-| `st-knn (hash s=2)` | **0.995 ms** | 95.5% | 46.0% | 94.0% | 43.9% | 0.27x | WARN |
-| `st-knn (hash s=1)` | **1.486 ms** | 96.3% | 58.4% | 95.7% | 55.3% | 0.28x | WARN |
+| `bvh8 (exact, s=1)` | **3.183 ms** | 96.4% | 91.1% | 96.6% | 87.4% | 0.32x | PASS |
+| `bvh8 (amort, s=2)` | **1.904 ms** | 83.3% | 73.5% | 81.0% | 73.5% | 0.32x | WARN |
+| `st-knn (hash s=2)` | **0.989 ms** | 96.3% | 52.2% | 95.1% | 50.4% | 0.29x | WARN |
+| `st-knn (hash s=1)` | **1.529 ms** | 96.9% | 64.4% | 96.5% | 61.3% | 0.30x | WARN |
 
 *Obvious open challenges right now:*
-- **ST-kNN hackers:** `st-knn (s=2)` is already **2.8× faster** than exact `bvh8` with **95.5% VT critical recall**, but `EE Crit` drops on `32K` (`15.0%`) — lift `Avg EE Crit` past `90%` while staying near `~1.0 ms`!
-- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under `1.5 ms`, or make `bvh8 (amort, s=2)` hit `95%+` recall via velocity-expanded bounds!
+- **ST-kNN hackers:** `st-knn (s=2)` is already **3.2× faster** than exact `bvh8` with **96.3% VT critical recall**, but `EE Crit` drops on `32K` (`15.0%`) — lift `Avg EE Crit` past `80%` (`PASS`) while staying near `~1.0 ms`!
+- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under `1.8 ms`, or make `bvh8 (amort, s=2)` hit `PASS` (`90%+` VT / `80%+` EE) via velocity-expanded bounds!
 
 ---
 
@@ -90,3 +92,7 @@ from fast_collision import CollisionDetector
 det = CollisionDetector(rest_positions, faces, backend="st-knn", query_radius=0.0075)
 vt_pairs, ee_pairs, gpu_ms = det.detect(positions)
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

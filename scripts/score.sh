@@ -2,4 +2,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release --product fcd-bench >/dev/null
-.build/release/fcd-bench
+.build/release/fcd-bench "$@"
