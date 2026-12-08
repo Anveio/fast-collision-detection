@@ -429,8 +429,13 @@ public final class FastCollisionEngine {
         bufBvh8FaceVerts    = Self.makeBuf(device, faceVerts)
         bufBvh8EdgeVerts    = Self.makeBuf(device, edgeVerts)
         bufBvh8VertOrder    = Self.makeBuf(device, vertOrder)
-        bufBvh8FaceNodes    = Self.makeZeroBuf(device, max(1, fTotal) * 96)
-        bufBvh8EdgeNodes    = Self.makeZeroBuf(device, max(1, eTotal) * 96)
+        // Each node stores 96 bytes of FP16 child bounds. Internal nodes also have
+        // 192 bytes of FP32 child bounds in a contiguous array after the compact tree.
+        func nodeBuffer(_ total: Int, leafCount: UInt32) -> MTLBuffer {
+            Self.makeZeroBuf(device, total * 96 + (total - Int(leafCount)) * 192)
+        }
+        bufBvh8FaceNodes    = nodeBuffer(fTotal, leafCount: fCounts[0])
+        bufBvh8EdgeNodes    = nodeBuffer(eTotal, leafCount: eCounts[0])
         bufBvh8Pos4A        = Self.makeZeroBuf(device, max(1, v) * 16)
         bufBvh8Pos4B        = Self.makeZeroBuf(device, max(1, v) * 16)
         bufBvh8PredPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
