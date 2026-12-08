@@ -417,13 +417,13 @@ __global__ void st_prop_vt_kernel(
                                 const uint32_t s0 = baseSlot;
                                 const uint32_t s1 = (s0 == 2u) ? 0u : (s0 + 1u);
                                 const uint32_t s2 = (s1 == 2u) ? 0u : (s1 + 1u);
-                                vtRevOut[__ldg(faces + fo)      * 4u + s0] = myF0;
-                                vtRevOut[__ldg(faces + fo + 1u) * 4u + s1] = myF1;
-                                vtRevOut[__ldg(faces + fo + 2u) * 4u + s2] = myF0;
+                                atomicExch(&vtRevOut[__ldg(faces + fo)      * 4u + s0], myF0);
+                                atomicExch(&vtRevOut[__ldg(faces + fo + 1u) * 4u + s1], myF1);
+                                atomicExch(&vtRevOut[__ldg(faces + fo + 2u) * 4u + s2], myF0);
                                 nlSlot = s1;
                             } else {
                                 const uint32_t tv = __ldg(faces + fo + corner);
-                                vtRevOut[tv * 4u + nlSlot] = ((nlDone & 1u) != 0u) ? myF1 : myF0;
+                                atomicExch(&vtRevOut[tv * 4u + nlSlot], ((nlDone & 1u) != 0u) ? myF1 : myF0);
                                 nlSlot = (nlSlot == 2u) ? 0u : (nlSlot + 1u);
                                 corner = (corner == 2u) ? 0u : (corner + 1u);
                             }
@@ -435,7 +435,7 @@ __global__ void st_prop_vt_kernel(
                             const uint32_t fc = __ldg(faces + fo + 2u);
                             const uint32_t oppV = !isInRing6(fa, ring6) ? fa : (!isInRing6(fb, ring6) ? fb : (!isInRing6(fc, ring6) ? fc : INVALID_ID));
                             if (oppV != INVALID_ID) {
-                                vtRevOut[oppV * 4u + 3u] = (((k + u.detectCount) & 1u) != 0u) ? myF1 : myF0;
+                                atomicExch(&vtRevOut[oppV * 4u + 3u], (((k + u.detectCount) & 1u) != 0u) ? myF1 : myF0);
                             }
                         }
                     }
@@ -608,7 +608,7 @@ __global__ void st_prop_ee_kernel(
                 for (uint32_t k = 0u; k < 3u; ++k) {
                     const uint32_t fe = __ldg(faceEdges + feBase + k);
                     if (fe < e) {
-                        eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)] = e;
+                        atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e);
                     } else {
                         evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
                     }
@@ -633,7 +633,7 @@ __global__ void st_prop_ee_kernel(
                     for (uint32_t k = 0u; k < 3u; ++k) {
                         const uint32_t fe = __ldg(faceEdges + feBase + k);
                         if (fe < e) {
-                            eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)] = e;
+                            atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
                         } else {
                             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
                         }
@@ -664,7 +664,7 @@ __global__ void st_prop_ee_kernel(
                     const uint32_t ne = __ldg(edgeAdj8 + sBase + k);
                     if (ne == INVALID_ID) break;
                     if (ne < e) {
-                        eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)] = e;
+                        atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e);
                     } else {
                         evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, pos, edges, bestId, bestD2, worstIdx, worstD2);
                     }
