@@ -193,27 +193,51 @@ public struct CollisionMesh {
 
         // 6) Edge adjacency (up to 6 vertex-sharing edges + 2 2-hop edges)
         var eAdj8 = [UInt32](repeating: UInt32.max, count: eCount * 8)
-        var adj = [UInt32]()
+        func incident(_ edge: UInt32, to vertex: Int) -> Bool {
+            let eo = Int(edge) * 2
+            return edgeList[eo] == UInt32(vertex) || edgeList[eo + 1] == UInt32(vertex)
+        }
         for e in 0..<eCount {
             let a = Int(edgeList[e * 2]), b = Int(edgeList[e * 2 + 1])
-            adj.removeAll(keepingCapacity: true)
-            for ne in vEdges[a] where Int(ne) != e { adj.append(ne) }
-            for ne in vEdges[b] where Int(ne) != e && !adj.contains(ne) { adj.append(ne) }
-            var out = min(6, adj.count)
-            for i in 0..<out {
-                eAdj8[e * 8 + i] = adj[i]
+            let base = e * 8
+            var count = 0
+            for ne in vEdges[a] where Int(ne) != e {
+                eAdj8[base + count] = ne
+                count += 1
+                if count == 6 { break }
             }
+            if count < 6 && a != b {
+                for ne in vEdges[b] where !incident(ne, to: a) {
+                    // A self-loop occurs twice consecutively in its incident list.
+                    if count > 0 && eAdj8[base + count - 1] == ne { continue }
+                    eAdj8[base + count] = ne
+                    count += 1
+                    if count == 6 { break }
+                }
+            }
+            if count == 0 { continue }
 
-            // Visit both endpoints in order without copying their incident edge lists.
-            for i in 0..<min(2, adj.count) {
-                let via = Int(i == 0 ? adj[0] : adj[adj.count - 1])
-                jump: for endpoint in 0..<2 {
+            // Jump via the first and last direct neighbors, including the last
+            // neighbor beyond the six stored above on a high-valence vertex.
+            var last = eAdj8[base + count - 1]
+            if count == 6 {
+                if a != b, let ne = vEdges[b].last(where: { !incident($0, to: a) }) {
+                    last = ne
+                } else if let ne = vEdges[a].last(where: { Int($0) != e }) {
+                    last = ne
+                }
+            }
+            var out = count
+            for i in 0..<min(2, count) {
+                let via = Int(i == 0 ? eAdj8[base] : last)
+                for endpoint in 0..<2 {
                     let vertex = Int(edgeList[via * 2 + endpoint])
-                    for ne in vEdges[vertex] where Int(ne) != e && !adj.contains(ne) {
-                        eAdj8[e * 8 + out] = ne
+                    if vertex == a || vertex == b { continue }
+                    if let ne = vEdges[vertex].first(where: { !incident($0, to: a) && !incident($0, to: b) }) {
+                        eAdj8[base + out] = ne
                         out += 1
-                        break jump
                     }
+                    break
                 }
             }
         }
