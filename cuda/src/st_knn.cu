@@ -173,7 +173,6 @@ __device__ __forceinline__ void evalFaceCand(
     const uint32_t lb = __ldg(faces + fo + 1u);
     const uint32_t lc = __ldg(faces + fo + 2u);
     if (v == la || v == lb || v == lc) return;
-    const bool isLocal = isInRing6(la, ring6) || isInRing6(lb, ring6) || isInRing6(lc, ring6);
     const float3 a = readV3(pos, la);
     const float3 b = readV3(pos, lb);
     const float3 c = readV3(pos, lc);
@@ -183,10 +182,12 @@ __device__ __forceinline__ void evalFaceCand(
     const float3 gap = f3_max(f3_max(f3_sub(p, triHi), f3_sub(triLo, p)), zero);
     const float gap2 = f3_dot(gap, gap);
     if (gap2 >= worstD2) return;
-    if (isLocal && gap2 > LOCAL_CREASE_R2) return;
     const float d2 = triangleDistSq(a, b, c, p);
-    if (isLocal && d2 > LOCAL_CREASE_R2) return;
     if (d2 < worstD2) {
+        // Only a candidate entering Top-4 can be rejected by the crease guard.
+        if ((gap2 > LOCAL_CREASE_R2 || d2 > LOCAL_CREASE_R2) &&
+            (isInRing6(la, ring6) || isInRing6(lb, ring6) ||
+             isInRing6(lc, ring6))) return;
         tryInsertTopK(f, d2, bestId, bestD2, worstIdx, worstD2);
     }
 }
@@ -247,12 +248,11 @@ __global__ void st_prop_vt_kernel(
             evalFaceCand(v, p, ring6, own.z, pos, faces, bestId, bestD2, worstIdx, worstD2);
             evalFaceCand(v, p, ring6, own.w, pos, faces, bestId, bestD2, worstIdx, worstD2);
 
-            // 2) Graph-JFA: pull top-2 temporal candidates from 1-ring vertex neighbors
+            // 2) Pull one temporal seed from each one-ring vertex neighbor.
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
                 if (nbr0[k] != INVALID_ID) {
                     evalFaceCand(v, p, ring6, nbr0[k], pos, faces, bestId, bestD2, worstIdx, worstD2);
-                    evalFaceCand(v, p, ring6, __ldg(vtCandIn + ring6[k] * CAND_STRIDE + 1u), pos, faces, bestId, bestD2, worstIdx, worstD2);
                 }
             }
 
@@ -280,23 +280,23 @@ __global__ void st_prop_vt_kernel(
                 }
             }
 
-            // 4) Post-JFA 1-ring face expansion around closest face
+            // Snapshot the frontier: a closer face can replace any live Top-4 slot.
+            const uint32_t seeds[CAND_K] = {bestId[0], bestId[1], bestId[2], bestId[3]};
+            #pragma unroll
+            for (uint32_t j = 0u; j < CAND_K; ++j) {
+                const uint32_t seed = seeds[j];
+                if (seed == INVALID_ID) continue;
+                const uint4 adjacent = __ldg(reinterpret_cast<const uint4*>(faceAdj4) + seed);
+                const uint32_t neighbors[4] = {adjacent.x, adjacent.y, adjacent.z, adjacent.w};
+                #pragma unroll
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    evalFaceCand(v, p, ring6, neighbors[k], pos, faces, bestId, bestD2, worstIdx, worstD2);
+                }
+            }
             uint32_t min0 = 0u;
             #pragma unroll
             for (uint32_t k = 1u; k < CAND_K; ++k) {
                 if (bestD2[k] < bestD2[min0]) min0 = k;
-            }
-            const uint32_t bestF0 = bestId[min0];
-            if (bestF0 != INVALID_ID) {
-                const uint32_t aBase = bestF0 * 4u;
-                #pragma unroll
-                for (uint32_t k = 0u; k < 3u; ++k) {
-                    evalFaceCand(v, p, ring6, __ldg(faceAdj4 + aBase + k), pos, faces, bestId, bestD2, worstIdx, worstD2);
-                }
-                #pragma unroll
-                for (uint32_t k = 0u; k < CAND_K; ++k) {
-                    if (bestD2[k] < bestD2[min0]) min0 = k;
-                }
             }
             if (min0 != 0u) {
                 const uint32_t tid = bestId[0]; const float td = bestD2[0];
@@ -355,14 +355,14 @@ __device__ __forceinline__ void evalEdgeCand(
     const float3 gap = f3_max(f3_max(f3_sub(loP, hiQ), f3_sub(loQ, hiP)), zero);
     const float gap2 = f3_dot(gap, gap);
     if (gap2 >= worstD2) return;
-    const bool isLocal = isInRing6(v0, adjU0) || isInRing6(v1, adjU0)
-                      || isInRing6(v0, adjU1) || isInRing6(v1, adjU1);
-    if (isLocal && gap2 > LOCAL_CREASE_R2) return;
     const float eLenSq = f3_dot(d2, d2);
     const float invE = (eLenSq > 1.0e-12f) ? (1.0f / eLenSq) : 0.0f;
     const float dist2 = closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE);
-    if (isLocal && dist2 > LOCAL_CREASE_R2) return;
     if (dist2 < worstD2) {
+        // Only a candidate entering Top-4 can be rejected by the crease guard.
+        if ((gap2 > LOCAL_CREASE_R2 || dist2 > LOCAL_CREASE_R2) &&
+            (isInRing6(v0, adjU0) || isInRing6(v1, adjU0) ||
+             isInRing6(v0, adjU1) || isInRing6(v1, adjU1))) return;
         tryInsertTopK(oe, dist2, bestId, bestD2, worstIdx, worstD2);
     }
 }
