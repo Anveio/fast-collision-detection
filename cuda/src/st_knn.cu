@@ -9,48 +9,56 @@ __device__ __forceinline__ uint32_t hashCell3(int32_t cx, int32_t cy, int32_t cz
     return h & mask;
 }
 
+// Closest point on a triangle by Voronoi region (Ericson), written without data-dependent control
+// flow. Each region's squared distance is formed by the same expression its early return would
+// use, and the first matching region is selected, so the result is the one the early-return
+// chain gives. Threads of one warp land in different regions, which makes the warp run every
+// arm of a branchy version anyway.
 __device__ __forceinline__ float triangleDistSq(float3 a, float3 b, float3 c, float3 p) {
-    float collapsedD2;
-    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
-
     const float3 ab = f3_sub(b, a);
     const float3 ac = f3_sub(c, a);
     const float3 ap = f3_sub(p, a);
-    const float d1 = f3_dot(ab, ap), d2 = f3_dot(ac, ap);
-    if (d1 <= 0.0f && d2 <= 0.0f) return f3_dot(ap, ap);
-
     const float3 bp = f3_sub(p, b);
-    const float d3 = f3_dot(ab, bp), d4 = f3_dot(ac, bp);
-    if (d3 >= 0.0f && d4 <= d3) return f3_dot(bp, bp);
-
-    const float vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-        const float3 diff = f3_fma(ab, -(d1 / (d1 - d3)), ap);
-        return f3_dot(diff, diff);
-    }
-
     const float3 cp = f3_sub(p, c);
+    const float d1 = f3_dot(ab, ap), d2 = f3_dot(ac, ap);
+    const float d3 = f3_dot(ab, bp), d4 = f3_dot(ac, bp);
     const float d5 = f3_dot(ab, cp), d6 = f3_dot(ac, cp);
-    if (d6 >= 0.0f && d5 <= d6) return f3_dot(cp, cp);
-
+    const float vc = d1 * d4 - d3 * d2;
     const float vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-        const float3 diff = f3_fma(ac, -(d2 / (d2 - d6)), ap);
-        return f3_dot(diff, diff);
-    }
-
     const float va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        const float3 diff = f3_fma(f3_sub(c, b), -w, bp);
-        return f3_dot(diff, diff);
-    }
+    const float e43 = d4 - d3, e56 = d5 - d6;
 
-    const float denom = 1.0f / (va + vb + vc);
-    const float v = vb * denom;
-    const float w = vc * denom;
-    const float3 diff = f3_fma(ac, -w, f3_fma(ab, -v, ap));
-    return f3_dot(diff, diff);
+    const bool rA  = (d1 <= 0.0f) & (d2 <= 0.0f);
+    const bool rB  = (d3 >= 0.0f) & (d4 <= d3);
+    const bool rAB = (vc <= 0.0f) & (d1 >= 0.0f) & (d3 <= 0.0f);
+    const bool rC  = (d6 >= 0.0f) & (d5 <= d6);
+    const bool rAC = (vb <= 0.0f) & (d2 >= 0.0f) & (d6 <= 0.0f);
+    const bool rBC = (va <= 0.0f) & (e43 >= 0.0f) & (e56 >= 0.0f);
+
+    // A region's quotient is only used when that region is selected; guard the others' divisors.
+    const float dAB = d1 - d3, dAC = d2 - d6, dBC = e43 + e56, dIn = va + vb + vc;
+    const float tAB = d1 / (dAB != 0.0f ? dAB : 1.0f);
+    const float tAC = d2 / (dAC != 0.0f ? dAC : 1.0f);
+    const float tBC = e43 / (dBC != 0.0f ? dBC : 1.0f);
+    const float inv = 1.0f / (dIn != 0.0f ? dIn : 1.0f);
+
+    const float3 toFace = f3_fma(ac, -(vc * inv), f3_fma(ab, -(vb * inv), ap));
+    const float3 toBC = f3_fma(f3_sub(c, b), -tBC, bp);
+    const float3 toAC = f3_fma(ac, -tAC, ap);
+    const float3 toAB = f3_fma(ab, -tAB, ap);
+    // Later selects take priority, matching the order of the early returns.
+    float distSq = f3_dot(toFace, toFace);
+    distSq = rBC ? f3_dot(toBC, toBC) : distSq;
+    distSq = rAC ? f3_dot(toAC, toAC) : distSq;
+    distSq = rC  ? f3_dot(cp, cp) : distSq;
+    distSq = rAB ? f3_dot(toAB, toAB) : distSq;
+    distSq = rB  ? f3_dot(bp, bp) : distSq;
+    distSq = rA  ? f3_dot(ap, ap) : distSq;
+
+    // Coincident corners (a face collapsed to a segment or a point) are rare: keep their exact path.
+    float collapsedD2;
+    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) distSq = collapsedD2;
+    return distSq;
 }
 
 __device__ __forceinline__ float closestEdgeEdgeDistSqFast(
@@ -134,24 +142,46 @@ __global__ void st_clear_hash_kernel(
     }
 }
 
-// ---------- Kernel 2: Lossy Rotating Direct-Slot Face Sampler ----------
-__global__ void st_insert_hash_kernel(
+// ---------- Kernel 2: Per-Step Geometry Records + Lossy Rotating Direct-Slot Face Sampler ----------
+// Launched on every step over max(faceCount, edgeCount) threads. The records are always
+// rewritten; a face is filed in the hash only when this step refreshes it (u.doHash, or the
+// CFL trigger in doHashFlag).
+__global__ void st_pack_insert_hash_kernel(
     StCudaParams u,
     const float* __restrict__ pos,
     const uint32_t* __restrict__ faces,
     uint32_t* __restrict__ faceHashCount,
     uint32_t* __restrict__ faceHashSlots,
+    const uint32_t* __restrict__ edges,
+    StFaceGeo* __restrict__ faceGeo,
+    StEdgeGeo* __restrict__ edgeGeo,
     const uint32_t* __restrict__ doHashFlag
 ) {
-    if (u.doHash == 0u && (!doHashFlag || *doHashFlag == 0u)) return;
     const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (gid < u.edgeCount) {
+        const uint32_t eo = gid * 2u;
+        const uint32_t v0 = __ldg(edges + eo);
+        const uint32_t v1 = __ldg(edges + eo + 1u);
+        const float3 q0 = readV3(pos, v0);
+        const float3 q1 = readV3(pos, v1);
+        edgeGeo[gid].p0 = make_float4(q0.x, q0.y, q0.z, __uint_as_float(v0));
+        edgeGeo[gid].p1 = make_float4(q1.x, q1.y, q1.z, __uint_as_float(v1));
+    }
     if (gid >= u.faceCount) return;
 
     const uint32_t f = gid;
     const uint32_t fo = f * 3u;
-    const float3 a = readV3(pos, __ldg(faces + fo));
-    const float3 b = readV3(pos, __ldg(faces + fo + 1u));
-    const float3 c = readV3(pos, __ldg(faces + fo + 2u));
+    const uint32_t la = __ldg(faces + fo);
+    const uint32_t lb = __ldg(faces + fo + 1u);
+    const uint32_t lc = __ldg(faces + fo + 2u);
+    const float3 a = readV3(pos, la);
+    const float3 b = readV3(pos, lb);
+    const float3 c = readV3(pos, lc);
+    faceGeo[f].a = make_float4(a.x, a.y, a.z, __uint_as_float(la));
+    faceGeo[f].b = make_float4(b.x, b.y, b.z, __uint_as_float(lb));
+    faceGeo[f].c = make_float4(c.x, c.y, c.z, __uint_as_float(lc));
+
+    if (u.doHash == 0u && (!doHashFlag || *doHashFlag == 0u)) return;
     const float inv3 = 1.0f / 3.0f;
     const float cx = (a.x + b.x + c.x) * inv3;
     const float cy = (a.y + b.y + c.y) * inv3;
@@ -209,18 +239,20 @@ __device__ __forceinline__ bool isDirectNeighbor(uint32_t vertex, const uint4* r
 
 __device__ __forceinline__ void evalFaceCand(
     uint32_t v, float3 p, const uint4* directNeighbors, uint32_t f,
-    const float* __restrict__ pos, const uint32_t* __restrict__ faces,
+    const StFaceGeo* __restrict__ faceGeo,
     uint32_t* bestId, float* bestD2, bool* bestLocal, uint32_t& worstIdx, float& worstD2
 ) {
     if (f == INVALID_ID || alreadyInTopK(f, bestId)) return;
-    const uint32_t fo = f * 3u;
-    const uint32_t la = __ldg(faces + fo);
-    const uint32_t lb = __ldg(faces + fo + 1u);
-    const uint32_t lc = __ldg(faces + fo + 2u);
+    const float4 ga = __ldg(&faceGeo[f].a);
+    const float4 gb = __ldg(&faceGeo[f].b);
+    const float4 gc = __ldg(&faceGeo[f].c);
+    const uint32_t la = __float_as_uint(ga.w);
+    const uint32_t lb = __float_as_uint(gb.w);
+    const uint32_t lc = __float_as_uint(gc.w);
     if (v == la || v == lb || v == lc) return;
-    const float3 a = readV3(pos, la);
-    const float3 b = readV3(pos, lb);
-    const float3 c = readV3(pos, lc);
+    const float3 a = make_float3(ga.x, ga.y, ga.z);
+    const float3 b = make_float3(gb.x, gb.y, gb.z);
+    const float3 c = make_float3(gc.x, gc.y, gc.z);
     const float3 triLo = f3_min(a, f3_min(b, c));
     const float3 triHi = f3_max(a, f3_max(b, c));
     const float3 zero = make_float3(0.0f, 0.0f, 0.0f);
@@ -241,7 +273,7 @@ __device__ __forceinline__ void evalFaceCand(
 __global__ void st_prop_vt_kernel(
     StCudaParams u,
     const float* __restrict__ pos,
-    const uint32_t* __restrict__ faces,
+    const StFaceGeo* __restrict__ faceGeo,
     const uint32_t* __restrict__ vertGraph8,
     const uint4* __restrict__ vertAdj8,
     const uint32_t* __restrict__ faceAdj4,
@@ -308,27 +340,27 @@ __global__ void st_prop_vt_kernel(
             float worstD2 = trackR2;
 
             // 1) Own temporal candidates
-            evalFaceCand(v, p, directNeighbors, own.x, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-            evalFaceCand(v, p, directNeighbors, own.y, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-            evalFaceCand(v, p, directNeighbors, own.z, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-            evalFaceCand(v, p, directNeighbors, own.w, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            evalFaceCand(v, p, directNeighbors, own.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            evalFaceCand(v, p, directNeighbors, own.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            evalFaceCand(v, p, directNeighbors, own.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            evalFaceCand(v, p, directNeighbors, own.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
 
             // 1b) NN-Descent / CAGRA reverse-neighbor feedback (slots 0..2 non-local, slot 3 local crease)
             if (hasRev) {
-                evalFaceCand(v, p, directNeighbors, rev.x, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                evalFaceCand(v, p, directNeighbors, rev.y, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                evalFaceCand(v, p, directNeighbors, rev.z, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                evalFaceCand(v, p, directNeighbors, rev.w, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, directNeighbors, rev.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, directNeighbors, rev.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, directNeighbors, rev.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, directNeighbors, rev.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
             }
 
             // Supplement temporal propagation when no spatial hash is queried.
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
                 if (nbr0[k] != INVALID_ID) {
-                    evalFaceCand(v, p, directNeighbors, nbr0[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    evalFaceCand(v, p, directNeighbors, nbr0[k], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                     if (effDoHash == 0u) {
                         const uint32_t second = __ldg(vtCandIn + graphNeighbors[k] * CAND_STRIDE + 1u);
-                        evalFaceCand(v, p, directNeighbors, second, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                        evalFaceCand(v, p, directNeighbors, second, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                     }
                 }
             }
@@ -348,9 +380,13 @@ __global__ void st_prop_vt_kernel(
                             uint32_t cnt = __ldg(faceHashCount + h);
                             if (cnt == 0u) continue;
                             cnt = cnt < HASH_SLOTS_VT ? cnt : HASH_SLOTS_VT;
-                            const uint32_t hBase = h * 8u;
+                            // A bucket is 8 ids: fetch it as two 16-byte rows.
+                            const uint4* bucket = reinterpret_cast<const uint4*>(faceHashSlots) + h * 2u;
+                            const uint4 lo = __ldg(bucket);
+                            const uint4 hi = __ldg(bucket + 1);
+                            const uint32_t slots[8] = { lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w };
                             for (uint32_t s = 0u; s < cnt; ++s) {
-                                evalFaceCand(v, p, directNeighbors, __ldg(faceHashSlots + hBase + s), pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                                evalFaceCand(v, p, directNeighbors, slots[s], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                             }
                         }
                     }
@@ -367,7 +403,7 @@ __global__ void st_prop_vt_kernel(
                 const uint32_t neighbors[4] = {adjacent.x, adjacent.y, adjacent.z, adjacent.w};
                 #pragma unroll
                 for (uint32_t k = 0u; k < 4u; ++k) {
-                    evalFaceCand(v, p, directNeighbors, neighbors[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    evalFaceCand(v, p, directNeighbors, neighbors[k], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                 }
             }
             // CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
@@ -419,18 +455,22 @@ __global__ void st_prop_vt_kernel(
                     for (uint32_t k = 0u; k < CAND_K; ++k) {
                         const uint32_t fk = bestId[k];
                         if (fk == INVALID_ID) continue;
-                        const uint32_t fo = fk * 3u;
+                        const uint32_t fv[3] = {
+                            __float_as_uint(__ldg(&faceGeo[fk].a.w)),
+                            __float_as_uint(__ldg(&faceGeo[fk].b.w)),
+                            __float_as_uint(__ldg(&faceGeo[fk].c.w))
+                        };
                         if (!bestLocal[k]) {
                             if (nlDone == 0u) {
                                 const uint32_t s0 = baseSlot;
                                 const uint32_t s1 = (s0 == 2u) ? 0u : (s0 + 1u);
                                 const uint32_t s2 = (s1 == 2u) ? 0u : (s1 + 1u);
-                                atomicExch(&vtRevOut[__ldg(faces + fo)      * 4u + s0], myF0);
-                                atomicExch(&vtRevOut[__ldg(faces + fo + 1u) * 4u + s1], myF1);
-                                atomicExch(&vtRevOut[__ldg(faces + fo + 2u) * 4u + s2], myF0);
+                                atomicExch(&vtRevOut[fv[0] * 4u + s0], myF0);
+                                atomicExch(&vtRevOut[fv[1] * 4u + s1], myF1);
+                                atomicExch(&vtRevOut[fv[2] * 4u + s2], myF0);
                                 nlSlot = s1;
                             } else {
-                                const uint32_t tv = __ldg(faces + fo + corner);
+                                const uint32_t tv = fv[corner];
                                 atomicExch(&vtRevOut[tv * 4u + nlSlot], ((nlDone & 1u) != 0u) ? myF1 : myF0);
                                 nlSlot = (nlSlot == 2u) ? 0u : (nlSlot + 1u);
                                 corner = (corner == 2u) ? 0u : (corner + 1u);
@@ -438,9 +478,7 @@ __global__ void st_prop_vt_kernel(
                             ++nlDone;
                         } else {
                             // Local crease triangle: only scatter to a corner outside v's 1-ring (dedicated slot 3)
-                            const uint32_t fa = __ldg(faces + fo);
-                            const uint32_t fb = __ldg(faces + fo + 1u);
-                            const uint32_t fc = __ldg(faces + fo + 2u);
+                            const uint32_t fa = fv[0], fb = fv[1], fc = fv[2];
                             const uint32_t oppV = !isDirectNeighbor(fa, directNeighbors) ? fa : (!isDirectNeighbor(fb, directNeighbors) ? fb : (!isDirectNeighbor(fc, directNeighbors) ? fc : INVALID_ID));
                             if (oppV != INVALID_ID) {
                                 atomicExch(&vtRevOut[oppV * 4u + 3u], (((k + u.detectCount) & 1u) != 0u) ? myF1 : myF0);
@@ -472,16 +510,17 @@ __device__ __forceinline__ void evalEdgeCand(
     uint32_t e, uint32_t u0, uint32_t u1,
     float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
     const uint4* adjU0, const uint4* adjU1, uint32_t oe,
-    const float* __restrict__ pos, const uint32_t* __restrict__ edges,
+    const StEdgeGeo* __restrict__ edgeGeo,
     uint32_t* bestId, float* bestD2, uint32_t& worstIdx, float& worstD2
 ) {
     if (oe == INVALID_ID || oe <= e || alreadyInTopK(oe, bestId)) return;
-    const uint32_t eo = oe * 2u;
-    const uint32_t v0 = __ldg(edges + eo);
-    const uint32_t v1 = __ldg(edges + eo + 1u);
+    const float4 g0 = __ldg(&edgeGeo[oe].p0);
+    const float4 g1 = __ldg(&edgeGeo[oe].p1);
+    const uint32_t v0 = __float_as_uint(g0.w);
+    const uint32_t v1 = __float_as_uint(g1.w);
     if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) return;
-    const float3 q0 = readV3(pos, v0);
-    const float3 q1 = readV3(pos, v1);
+    const float3 q0 = make_float3(g0.x, g0.y, g0.z);
+    const float3 q1 = make_float3(g1.x, g1.y, g1.z);
     const float3 d2 = f3_sub(q1, q0);
     const float3 loQ = f3_min(q0, q1);
     const float3 hiQ = f3_max(q0, q1);
@@ -504,8 +543,7 @@ __device__ __forceinline__ void evalEdgeCand(
 // ---------- Kernel 4: VT-Face-Derived + Spatio-Temporal Graph-JFA EE Propagation (Zero Edge Hash!) ----------
 __global__ void st_prop_ee_kernel(
     StCudaParams u,
-    const float* __restrict__ pos,
-    const uint32_t* __restrict__ edges,
+    const StEdgeGeo* __restrict__ edgeGeo,
     const uint32_t* __restrict__ edgeAdj8,
     const uint32_t* __restrict__ vtCandOut,
     const uint32_t* __restrict__ faceEdges,
@@ -527,9 +565,10 @@ __global__ void st_prop_ee_kernel(
 
     if (e < u.edgeCount) {
         const uint32_t effDoHash = (u.doHash != 0u) ? 1u : (doHashFlag ? *doHashFlag : 0u);
-        const uint32_t eo = e * 2u;
-        const uint32_t u0 = __ldg(edges + eo);
-        const uint32_t u1 = __ldg(edges + eo + 1u);
+        const float4 selfP0 = __ldg(&edgeGeo[e].p0);
+        const float4 selfP1 = __ldg(&edgeGeo[e].p1);
+        const uint32_t u0 = __float_as_uint(selfP0.w);
+        const uint32_t u1 = __float_as_uint(selfP1.w);
         const uint4 vt0 = reinterpret_cast<const uint4*>(vtCandOut)[u0];
         const uint4 vt1 = reinterpret_cast<const uint4*>(vtCandOut)[u1];
         const uint4 own = reinterpret_cast<const uint4*>(eeCandIn)[e];
@@ -556,8 +595,8 @@ __global__ void st_prop_ee_kernel(
         if (!hasSeed && effDoHash == 0u) {
             reinterpret_cast<uint4*>(eeCandOut)[e] = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
         } else {
-            const float3 p0 = readV3(pos, u0);
-            const float3 p1 = readV3(pos, u1);
+            const float3 p0 = make_float3(selfP0.x, selfP0.y, selfP0.z);
+            const float3 p1 = make_float3(selfP1.x, selfP1.y, selfP1.z);
             const float3 d1 = f3_sub(p1, p0);
             const float aLenSq = f3_dot(d1, d1);
             const float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
@@ -579,10 +618,10 @@ __global__ void st_prop_ee_kernel(
             float worstD2 = trackR2;
 
             // 1) Own temporal candidates
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, pos, edges, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, edgeGeo, bestId, bestD2, worstIdx, worstD2);
 
             // Keep the closest seed. Rotate the other probe through the retained
             // slots on irregular meshes; sparse lists fall back to their runner-up.
@@ -590,11 +629,11 @@ __global__ void st_prop_ee_kernel(
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
                 if (nbrC[k] != INVALID_ID) {
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, nbrC[k], pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, nbrC[k], edgeGeo, bestId, bestD2, worstIdx, worstD2);
                     const uint32_t* seeds = eeCandIn + nbrE[k] * CAND_STRIDE;
                     uint32_t secondary = __ldg(seeds + secondarySlot);
                     if (secondary == INVALID_ID) secondary = __ldg(seeds + 1u);
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, edgeGeo, bestId, bestD2, worstIdx, worstD2);
                 }
             }
 
@@ -620,14 +659,14 @@ __global__ void st_prop_ee_kernel(
                     if (fe < e) {
                         atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e);
                     } else {
-                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
                     }
                 }
             }
 
             // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
             //     hash is fresh and the list still has an open slot, try the edges of the faces in the
-            //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
+            //     midpoint's bucket (the bucket st_pack_insert_hash files face centroids under).
             if (effDoHash != 0u && worstD2 == trackR2) {
                 const float halfInvC = 0.5f * u.invHashCell;
                 const int32_t mx = static_cast<int32_t>(floorf((p0.x + p1.x) * halfInvC));
@@ -645,7 +684,7 @@ __global__ void st_prop_ee_kernel(
                         if (fe < e) {
                             atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
                         } else {
-                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
                         }
                     }
                 }
@@ -654,10 +693,10 @@ __global__ void st_prop_ee_kernel(
             // 3c) NN-Descent / CAGRA reverse-neighbor feedback (evaluated after step 3b so midpoint
             //     bucket seeding still runs when an edge has open slots before reverse hints arrive)
             if (hasRevE) {
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, pos, edges, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, edgeGeo, bestId, bestD2, worstIdx, worstD2);
             }
 
             // 4) Post-JFA 1-ring edge expansion around closest edge (with canonical reverse scatter for ne < e)
@@ -677,7 +716,7 @@ __global__ void st_prop_ee_kernel(
                     if (ne < e) {
                         atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e);
                     } else {
-                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, bestId, bestD2, worstIdx, worstD2);
                     }
                 }
                 #pragma unroll
@@ -738,6 +777,8 @@ cudaError_t launchStKnn(
     const uint32_t* d_vertFace2,
     uint32_t* d_faceHashCount,
     uint32_t* d_faceHashSlots,
+    StFaceGeo* d_stFaceGeo,
+    StEdgeGeo* d_stEdgeGeo,
     const uint32_t* d_vtCandIn,
     uint32_t* d_vtCandOut,
     const uint32_t* d_eeCandIn,
@@ -755,11 +796,10 @@ cudaError_t launchStKnn(
 ) {
     const uint32_t clearThreads = (params.hashBuckets + 3u) / 4u;
     const uint32_t clearBlocks = (clearThreads + 255u) / 256u;
-    const uint32_t insertBlocks = (params.faceCount + 255u) / 256u;
+    const uint32_t packBlocks = (max(params.faceCount, params.edgeCount) + 255u) / 256u;
 
     if (params.doHash != 0u) {
         st_clear_hash_kernel<<<clearBlocks, 256, 0, stream>>>(params, d_faceHashCount, d_pairCounts, d_stDoHashFlag);
-        st_insert_hash_kernel<<<insertBlocks, 256, 0, stream>>>(params, d_pos, d_faces, d_faceHashCount, d_faceHashSlots, d_stDoHashFlag);
     } else if (cflCheck) {
         const uint32_t cflBlocks = (params.vertexCount + 255u) / 256u;
         if (cflBlocks > 0u) {
@@ -767,15 +807,22 @@ cudaError_t launchStKnn(
         }
         st_cfl_prepare_kernel<<<1, 1, 0, stream>>>(d_stCflFlag, d_stDoHashFlag);
         st_clear_hash_kernel<<<clearBlocks, 256, 0, stream>>>(params, d_faceHashCount, d_pairCounts, d_stDoHashFlag);
-        st_insert_hash_kernel<<<insertBlocks, 256, 0, stream>>>(params, d_pos, d_faces, d_faceHashCount, d_faceHashSlots, d_stDoHashFlag);
     } else {
         st_clear_hash_kernel<<<1, 32, 0, stream>>>(params, d_faceHashCount, d_pairCounts, d_stDoHashFlag);
+    }
+
+    // Rewrite the per-step geometry records on every step. The same pass files the faces in the
+    // hash when this step refreshes it (doHash, or the CFL trigger in d_stDoHashFlag).
+    if (packBlocks > 0u) {
+        st_pack_insert_hash_kernel<<<packBlocks, 256, 0, stream>>>(
+            params, d_pos, d_faces, d_faceHashCount, d_faceHashSlots,
+            d_edges, d_stFaceGeo, d_stEdgeGeo, d_stDoHashFlag);
     }
 
     const uint32_t vtBlocks = (params.vertexCount + 127u) / 128u;
     if (vtBlocks > 0u) {
         st_prop_vt_kernel<<<vtBlocks, 128, 0, stream>>>(
-            params, d_pos, d_faces, d_vertGraph8, d_vertAdj8, d_faceAdj4,
+            params, d_pos, d_stFaceGeo, d_vertGraph8, d_vertAdj8, d_faceAdj4,
             d_faceHashCount, d_faceHashSlots,
             d_vtCandIn, d_vtCandOut,
             d_pairCounts, d_vtPairV, d_vtPairF,
@@ -787,7 +834,7 @@ cudaError_t launchStKnn(
     const uint32_t eeBlocks = (params.edgeCount + 127u) / 128u;
     if (eeBlocks > 0u) {
         st_prop_ee_kernel<<<eeBlocks, 128, 0, stream>>>(
-            params, d_pos, d_edges, d_edgeAdj8,
+            params, d_stEdgeGeo, d_edgeAdj8,
             d_vtCandOut, d_faceEdges,
             d_eeCandIn, d_eeCandOut,
             d_pairCounts, d_eePair0, d_eePair1,

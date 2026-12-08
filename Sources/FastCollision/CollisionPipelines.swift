@@ -26,7 +26,7 @@ final class CollisionPipelines {
     let psoStCflCheck: MTLComputePipelineState
     let psoStCflPrepare: MTLComputePipelineState
     let psoStClear: MTLComputePipelineState
-    let psoStInsert: MTLComputePipelineState
+    let psoStPackInsert: MTLComputePipelineState
     let psoStVt: MTLComputePipelineState
     let psoStEe: MTLComputePipelineState
     let psoBvh8RefitBothBottom: MTLComputePipelineState
@@ -68,7 +68,7 @@ final class CollisionPipelines {
         psoStCflCheck   = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_cfl_check")!)
         psoStCflPrepare = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_cfl_prepare")!)
         psoStClear      = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_clear_hash")!)
-        psoStInsert     = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_insert_hash")!)
+        psoStPackInsert = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_pack_insert_hash")!)
         psoStVt         = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_prop_vt")!)
         psoStEe         = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_prop_ee")!)
 
