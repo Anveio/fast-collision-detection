@@ -398,7 +398,9 @@ public:
         stU.hashMask    = hashBuckets - 1u;
         stU.detectCount = curDetect;
         stU.queryRadius = qR;
-        stU.invHashCell = 1.0f / (qR * 1.72f);
+        // The cell must be at least a mean edge long, or on coarse meshes a vertex's 2x2x2 scan never reaches
+        // the centroid of the face below it and separate surfaces are never seeded.
+        stU.invHashCell = 1.0f / fmaxf(qR * 1.72f, mesh.avgEdgeLen);
         stU.doHash      = doHash;
 
         const bool ping = (curDetect & 1u) == 0u;

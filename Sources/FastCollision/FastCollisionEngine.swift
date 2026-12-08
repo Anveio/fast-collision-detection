@@ -247,7 +247,7 @@ public final class FastCollisionEngine {
         stU.hashMask = hb - 1
         stU.queryRadius = config.queryRadius
         stU.localRestRadius = max(mesh.avgEdgeLen * 1.4, config.queryRadius * 1.5)
-        stU.invCellSize = 1.0 / max(config.queryRadius * 2.0, mesh.avgEdgeLen * 1.5)
+        stU.invCellSize = 1.0 / max(config.queryRadius * 1.72, mesh.avgEdgeLen)
         stU.invCellSizeE = 1.0 / max(config.queryRadius * 2.0, mesh.avgEdgeLen * 2.0)
 
         // BVH8 layout + component-aware spatial-median ordering
@@ -462,7 +462,7 @@ public final class FastCollisionEngine {
         stU.queryRadius = qR
         stU.maxVtPairs = maxVt
         stU.maxEePairs = maxEe
-        stU.invCellSize = 1.0 / max(qR * 2.0, mesh.avgEdgeLen * 1.5)
+        stU.invCellSize = 1.0 / max(qR * 1.72, mesh.avgEdgeLen)
         stU.invCellSizeE = 1.0 / max(qR * 2.0, mesh.avgEdgeLen * 2.0)
         stU.doHash = doHash
         stepCounter &+= 1
