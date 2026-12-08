@@ -26,6 +26,7 @@ let package = Package(
             name: "fcd-bench",
             dependencies: ["FastCollision"]
         ),
+        .testTarget(name: "OracleTests", dependencies: ["fcd-bench", "FastCollision"]),
         .testTarget(name: "FastCollisionTests", dependencies: ["FastCollision"]),
     ],
     swiftLanguageVersions: [.v5]

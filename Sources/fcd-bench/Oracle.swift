@@ -74,7 +74,20 @@ enum ExactCpuOracle {
     }
 
     @inline(__always)
+    static func pointSegmentDistSq(_ p: SIMD3<Double>, _ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double {
+        let edge = b - a, offset = p - a
+        let lengthSq = simd_length_squared(edge)
+        if lengthSq == 0 { return simd_length_squared(offset) }
+        let t = min(1, max(0, simd_dot(offset, edge) / lengthSq))
+        return simd_length_squared(offset - t * edge)
+    }
+
+    @inline(__always)
     static func triDistSq(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ p: SIMD3<Float>) -> Float {
+        if a == b || b == c || c == a {
+            let end = a == c ? b : c
+            return Float(pointSegmentDistSq(SIMD3<Double>(p), SIMD3<Double>(a), SIMD3<Double>(end)))
+        }
         let ab = b - a, ac = c - a, ap = p - a
         let d1 = simd_dot(ab, ap), d2 = simd_dot(ac, ap)
         if d1 <= 0 && d2 <= 0 { return simd_length_squared(ap) }
@@ -104,27 +117,22 @@ enum ExactCpuOracle {
 
     @inline(__always)
     static func edgeDistSq(_ p1: SIMD3<Float>, _ q1: SIMD3<Float>, _ p2: SIMD3<Float>, _ q2: SIMD3<Float>) -> Float {
-        let d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2
-        let a = simd_dot(d1, d1), e = simd_dot(d2, d2), f = simd_dot(d2, r)
-        var s: Float = 0, t: Float = 0
-        let eps: Float = 1e-12
-        if a <= eps && e <= eps { return simd_length_squared(r) }
-        if a <= eps {
-            t = min(max(f / max(e, eps), 0), 1)
-        } else {
-            let c = simd_dot(d1, r)
-            if e <= eps {
-                s = min(max(-c / max(a, eps), 0), 1)
-            } else {
-                let b = simd_dot(d1, d2)
-                let denom = a * e - b * b
-                s = (denom > 1e-12 * a * e) ? min(max((b * f - c * e) / denom, 0), 1) : 0
-                t = (b * s + f) / e
-                if t < 0 { t = 0; s = min(max(-c / a, 0), 1) }
-                else if t > 1 { t = 1; s = min(max((b - c) / a, 0), 1) }
+        let a = SIMD3<Double>(p1), b = SIMD3<Double>(q1)
+        let c = SIMD3<Double>(p2), d = SIMD3<Double>(q2)
+        let u = b - a, v = d - c, w = c - a
+        // Squaring the cross product avoids subtracting nearly equal squared dot products.
+        let normal = simd_cross(u, v), normalSq = simd_length_squared(normal)
+        if normalSq > 0 {
+            let s = simd_dot(simd_cross(w, v), normal)
+            let t = simd_dot(simd_cross(w, u), normal)
+            if s >= 0 && s <= normalSq && t >= 0 && t <= normalSq {
+                let height = simd_dot(w, normal)
+                return Float(height * height / normalSq)
             }
         }
-        return simd_length_squared((p1 + d1 * s) - (p2 + d2 * t))
+        // Parallel segments and minima outside either segment attain the minimum at an endpoint.
+        return Float(min(pointSegmentDistSq(a, c, d), pointSegmentDistSq(b, c, d),
+                         pointSegmentDistSq(c, a, b), pointSegmentDistSq(d, a, b)))
     }
 
     @inline(__always)
