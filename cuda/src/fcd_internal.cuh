@@ -23,7 +23,7 @@ struct StCudaParams {
     uint32_t detectCount;
     float queryRadius;
     float invHashCell;      // 1.0f / max(queryRadius * 1.72f, avgEdgeLen)
-    uint32_t doHash;        // 1 = rebuild lossy direct-slot hash + sample, 0 = hash-free ST-Prop
+    uint32_t doHash;        // 0 = off-hash (check doHashFlag), 1 = hash (stride=1), 2 = hash + save prevPos (stride>1)
 };
 
 struct alignas(16) BvhBounds {
@@ -49,6 +49,7 @@ struct Bvh8CudaParams {
     uint32_t maxPairs;
     float queryRadius;
     float queryRadiusSq;
+    float predictScale;
     uint32_t levelOffset[8];
     uint32_t levelCount[8];
 };
@@ -109,7 +110,11 @@ __device__ __forceinline__ void warpReserveSlots(
 // ---------- Kernel launchers ----------
 cudaError_t launchStKnn(
     const StCudaParams& params,
+    bool cflCheck,
     const float* d_pos,
+    float4* d_stPrevPos4,
+    uint32_t* d_stCflFlag,
+    uint32_t* d_stDoHashFlag,
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint32_t* d_vertGraph8,
@@ -135,7 +140,10 @@ cudaError_t launchBvh8(
     const Bvh8CudaParams& edgeU,
     int bvhTopK,
     const float* d_pos,
+    const float4* d_prevPos4,
     float4* d_pos4,
+    float4* d_predPos4,
+    uint32_t* d_fastFlag,
     const uint32_t* d_vertOrder,
     const uint4* d_faceVertsOrdered,
     const uint4* d_edgeVertsOrdered,
