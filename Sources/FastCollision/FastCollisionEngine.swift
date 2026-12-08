@@ -18,6 +18,16 @@ public struct CollisionConfig {
     public var hashStride: Int
     /// BVH8: refit + query every N steps (1 = exact every step, 2 = 2-step amortized).
     public var bvhStride: Int
+    /// BVH8: nearest candidates kept per query (0 = auto: 4 * bvhStride, capped at 16).
+    /// Amortized steps reuse the last pair list, so it has to hold the contacts that
+    /// become nearest before the next detection, not just the current nearest 4.
+    public var bvhTopK: Int
+
+    /// Resolved BVH8 top-K (4...16).
+    public var resolvedBvhTopK: Int {
+        let k = bvhTopK > 0 ? bvhTopK : 4 * max(1, bvhStride)
+        return min(16, max(4, k))
+    }
 
     public init(
         backend: CollisionBackend = .stKnn,
@@ -25,7 +35,8 @@ public struct CollisionConfig {
         maxVtPairs: Int = 0,
         maxEePairs: Int = 0,
         hashStride: Int = 2,
-        bvhStride: Int = 1
+        bvhStride: Int = 1,
+        bvhTopK: Int = 0
     ) {
         self.backend = backend
         self.queryRadius = queryRadius
@@ -33,6 +44,7 @@ public struct CollisionConfig {
         self.maxEePairs = maxEePairs
         self.hashStride = hashStride
         self.bvhStride = bvhStride
+        self.bvhTopK = bvhTopK
     }
 }
 
@@ -178,8 +190,10 @@ public final class FastCollisionEngine {
         let v = mesh.vertexCount
         let f = mesh.faceCount
         let e = mesh.edgeCount
-        self.maxVtPairs = config.maxVtPairs > 0 ? config.maxVtPairs : max(64, v * 4)
-        self.maxEePairs = config.maxEePairs > 0 ? config.maxEePairs : max(64, e * 4)
+        // Each VT/EE query emits up to K pairs; size the default buffers so none overflow.
+        let pairsPerQuery = config.backend == .bvh8 ? config.resolvedBvhTopK : 4
+        self.maxVtPairs = config.maxVtPairs > 0 ? config.maxVtPairs : max(64, v * pairsPerQuery)
+        self.maxEePairs = config.maxEePairs > 0 ? config.maxEePairs : max(64, e * pairsPerQuery)
 
         // Load bundled Metal shaders
         guard let stUrl = Bundle.module.url(forResource: "StKnn", withExtension: "metal"),
@@ -194,7 +208,9 @@ public final class FastCollisionEngine {
         if #available(macOS 15.0, *) { opts.mathMode = .fast } else { opts.fastMathEnabled = true }
 
         let stLib = try device.makeLibrary(source: stSrc, options: opts)
-        let bvhLib = try device.makeLibrary(source: bvhSrc, options: opts)
+        let bvhOpts = opts.copy() as! MTLCompileOptions
+        bvhOpts.preprocessorMacros = ["BVH8_TOP_K": NSNumber(value: config.resolvedBvhTopK)]
+        let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
 
         psoStClear  = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_clear_hash")!)
         psoStInsert = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_insert_hash")!)
