@@ -4,7 +4,7 @@ We are crowdsourcing a paper & open benchmark on **GPU Self-Collision Detection 
 
 If you ship a PR that **measurably improves speed or quality of either method**, **adds a strong new baseline**, or **fixes a real bug**, you become a **co-author** on the paper. No need to DM — just open a PR with your score!
 
-## 1-Command Scoreboard (Suite v2 — 9 Scenarios)
+## 1-Command Scoreboard (Suite v3 — 12 Scenarios)
 
 ```bash
 # Apple Silicon (Metal)
@@ -14,7 +14,7 @@ bash scripts/score.sh
 bash scripts/score_cuda.sh --device-only
 ```
 
-This builds `fcd-bench` in release mode and grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **9 dynamic over-time trajectories** (including shear, cold-start folding impact, sharp creases, 32K single-layer fold, tight twist, fast flick, and coarse X-crossing).
+This builds `fcd-bench` in release mode and grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **12 dynamic over-time trajectories** (9 regular-grid scenes — shear, cold-start folding impact, sharp creases, 32K single-layer fold, tight twist, fast flick, coarse X-crossing — plus **3 unstructured, irregular-valence, ID-shuffled scenes**: `10K Unstructured Fold`, `12K Irregular Sleeve` 3D shell, and `Coarse-on-Fine Contact`).
 
 ## What Makes a Winning PR
 
