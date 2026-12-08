@@ -10,7 +10,8 @@ ARCH_FLAG=""
 if [ -n "${FCD_CUDA_ARCH:-}" ]; then
     ARCH_FLAG="-arch=${FCD_CUDA_ARCH}"
 elif command -v nvidia-smi >/dev/null 2>&1; then
-    CC="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1 | tr -d '.[:space:]')"
+    # awk reads the whole list; head -n1 would SIGPIPE nvidia-smi on multi-GPU hosts and pipefail would abort.
+    CC="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | awk 'NR == 1 { gsub(/[.[:space:]]/, ""); print }')"
     if [ -n "$CC" ]; then
         ARCH_FLAG="-arch=sm_${CC}"
     fi
