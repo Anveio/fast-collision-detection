@@ -28,6 +28,10 @@ Paste the Markdown output of `bash scripts/score.sh` (before & after on your mac
 - **Do not edit `Sources/fcd-bench/Oracle.swift`** unless fixing a documented oracle bug (in a separate bugfix PR).
 - **Keep algorithms general:** No scene-specific heuristics or hardcoded mesh dimensions.
 - **Zero illegal pairs:** `Invalid` must be `0` on every scenario, and `Bloat` must stay bounded (`<= 2.5x`).
+- **Status definitions:**
+  - `PASS`: `Invalid == 0`, `Bloat <= 2.5x`, `Avg VT Crit >= 90%`, `Avg EE Crit >= 80%`.
+  - `WARN`: Valid output (`Invalid == 0`, `Bloat <= 2.5x`), but below the `90% / 80%` recall target (open hillclimb target!).
+  - `FAIL`: Illegal pairs (`Invalid > 0`), excessive bloat (`> 2.5x`), or collapsed recall (`VT Crit < 50%` or `EE Crit < 20%`).
 - **Core files to hack on:**
   - `Sources/FastCollision/Resources/StKnn.metal` — Spatio-Temporal k-NN kernels
   - `Sources/FastCollision/Resources/Bvh8.metal` — 8-wide FP16 GPU BVH8 kernels

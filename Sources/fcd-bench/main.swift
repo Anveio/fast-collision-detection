@@ -319,8 +319,9 @@ for t in totals {
     let vtC = t.vtCritSum / n, eeC = t.eeCritSum / n
     let vtR = t.vtRecSum / n, eeR = t.eeRecSum / n
     let bl  = t.bloatSum / n
-    let pass = (t.invalidCount == 0 && vtC >= 90.0 && eeC >= 80.0 && bl <= 2.5)
-    let statusStr: NSString = pass ? "PASS" : "WARN"
+    let isFail = (t.invalidCount > 0 || bl > 2.5 || vtC < 50.0 || eeC < 20.0)
+    let isPass = (!isFail && vtC >= 90.0 && eeC >= 80.0)
+    let statusStr: NSString = isFail ? "FAIL" : (isPass ? "PASS" : "WARN")
     print(String(format: "| %-18s | **%6.3f ms** | %5.1f%% | %5.1f%% | %5.1f%% | %5.1f%% | %4.2fx | %s |",
                  (t.label as NSString).utf8String!, t.totalMs, vtC, eeC, vtR, eeR, bl, statusStr.utf8String!))
 }
