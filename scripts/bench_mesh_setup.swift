@@ -1,6 +1,7 @@
 // Run from the repository root:
 //   swiftc -O Sources/FastCollision/CollisionMesh.swift scripts/bench_mesh_setup.swift -o /tmp/bench-mesh
 //   /tmp/bench-mesh
+//   /tmp/bench-mesh --fan   # high-valence center vertex
 import Foundation
 
 @main
@@ -24,9 +25,21 @@ struct MeshSetupBenchmark {
         return (positions, faces)
     }
 
+    static func triangleFan(count: Int) -> (positions: [Float], faces: [UInt32]) {
+        var positions: [Float] = [0, 0, 0]
+        var faces = [UInt32]()
+        for i in 0..<count {
+            let angle = 2 * Float.pi * Float(i) / Float(count)
+            positions.append(contentsOf: [cos(angle), sin(angle), 0])
+            faces.append(contentsOf: [0, UInt32(i + 1), UInt32((i + 1) % count + 1)])
+        }
+        return (positions, faces)
+    }
+
     static func main() {
-        for side in [64, 128] {
-            let (positions, faces) = twoLayerCloth(side: side)
+        let fan = CommandLine.arguments.contains("--fan")
+        for size in (fan ? [256, 1024] : [64, 128]) {
+            let (positions, faces) = fan ? triangleFan(count: size) : twoLayerCloth(side: size)
             var samples = [Double]()
             var edgeCount = 0
             for run in 0..<36 {

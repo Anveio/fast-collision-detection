@@ -191,34 +191,55 @@ CollisionMesh::CollisionMesh(
 
     // 6) Edge adjacency (up to 6 vertex-sharing edges + 2 2-hop edges)
     edgeAdj8.assign(static_cast<size_t>(edgeCount) * 8, UINT32_MAX);
-    std::vector<uint32_t> adj;
+    auto incident = [&](uint32_t edge, uint32_t vertex) {
+        return edges[edge * 2] == vertex || edges[edge * 2 + 1] == vertex;
+    };
     for (uint32_t e = 0; e < edgeCount; ++e) {
-        const uint32_t a = edges[e * 2];
-        const uint32_t b = edges[e * 2 + 1];
-        adj.clear();
+        const uint32_t a = edges[e * 2], b = edges[e * 2 + 1];
+        uint32_t* row = edgeAdj8.data() + static_cast<size_t>(e) * 8;
+        size_t count = 0;
         for (uint32_t ne : vEdges[a]) {
-            if (ne != e) adj.push_back(ne);
+            if (ne == e) continue;
+            row[count++] = ne;
+            if (count == 6) break;
         }
-        for (uint32_t ne : vEdges[b]) {
-            if (ne != e && !containsU32(adj, ne)) adj.push_back(ne);
+        if (count < 6 && a != b) {
+            for (uint32_t ne : vEdges[b]) {
+                if (incident(ne, a)) continue;
+                // A self-loop occurs twice consecutively in its incident list.
+                if (count > 0 && row[count - 1] == ne) continue;
+                row[count++] = ne;
+                if (count == 6) break;
+            }
         }
-        size_t out = std::min<size_t>(6, adj.size());
-        for (size_t i = 0; i < out; ++i) {
-            edgeAdj8[static_cast<size_t>(e) * 8 + i] = adj[i];
+        if (count == 0) continue;
+
+        // Jump via the first and last direct neighbors, including the last
+        // neighbor beyond the six stored above on a high-valence vertex.
+        uint32_t last = row[count - 1];
+        if (count == 6) {
+            auto fromB = a == b ? vEdges[b].rend() :
+                std::find_if(vEdges[b].rbegin(), vEdges[b].rend(), [&](uint32_t ne) { return !incident(ne, a); });
+            if (fromB != vEdges[b].rend()) {
+                last = *fromB;
+            } else {
+                auto fromA = std::find_if(vEdges[a].rbegin(), vEdges[a].rend(), [&](uint32_t ne) { return ne != e; });
+                if (fromA != vEdges[a].rend()) last = *fromA;
+            }
         }
-        const size_t nJumps = std::min<size_t>(2, adj.size());
-        for (size_t i = 0; i < nJumps && out < 8; ++i) {
-            const uint32_t via = (i == 0) ? adj.front() : adj.back();
-            bool jumped = false;
-            for (int endpoint = 0; endpoint < 2 && !jumped; ++endpoint) {
+        size_t out = count;
+        for (size_t i = 0; i < std::min<size_t>(2, count); ++i) {
+            const uint32_t via = i == 0 ? row[0] : last;
+            for (int endpoint = 0; endpoint < 2; ++endpoint) {
                 const uint32_t vertex = edges[via * 2 + endpoint];
+                if (vertex == a || vertex == b) continue;
                 for (uint32_t ne : vEdges[vertex]) {
-                    if (ne != e && !containsU32(adj, ne)) {
-                        edgeAdj8[static_cast<size_t>(e) * 8 + out++] = ne;
-                        jumped = true;
+                    if (!incident(ne, a) && !incident(ne, b)) {
+                        row[out++] = ne;
                         break;
                     }
                 }
+                break;
             }
         }
     }
