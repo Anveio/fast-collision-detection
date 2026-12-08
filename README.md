@@ -2,7 +2,7 @@
 
 A standalone, zero-dependency GPU self-collision detection module for deformable meshes & cloth on Apple Silicon (Metal 3/4), featuring two pluggable, hillclimbable backends:
 
-- **`st-knn`** (*Spatio-Temporal k-NN*): Graph-JFA Top-K temporal propagation + alternating lossy rotating spatial hash sampler.
+- **`st-knn`** (*Spatio-Temporal k-NN*): Graph-JFA Top-K temporal propagation + alternating lossy rotating spatial hash sampler. See the 1-page mini-paper: [docs/st_knn_paper.html](docs/st_knn_paper.html).
 - **`bvh8`** (*Newton-Style 8-Wide BVH8*): 96-byte conservative FP16 8-wide GPU BVH8 with component-aware spatial-median splits and 3-dispatch fused refit + query.
 
 ## Zero-Overhead Metal Solver Integration (SwiftPM)

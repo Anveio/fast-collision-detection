@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ST-kNN: Spatio-Temporal Top-K Collision Detection</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 40px 28px 56px;
+      background: #ffffff;
+      color: #111111;
+      font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .canvas {
+      max-width: 980px;
+      margin: 0 auto;
+    }
+    .paper-header {
+      text-align: center;
+      margin-bottom: 26px;
+    }
+    .paper-title {
+      font-family: "Times New Roman", Georgia, serif;
+      font-size: 27px;
+      font-weight: 700;
+      margin: 0 0 8px 0;
+      letter-spacing: -0.01em;
+      color: #09090b;
+    }
+    .paper-sub {
+      font-family: "Times New Roman", Georgia, serif;
+      font-size: 14.5px;
+      color: #52525b;
+      margin: 0;
+    }
+    .abstract {
+      background: #fafafa;
+      border-left: 3px solid #18181b;
+      padding: 13px 18px;
+      margin: 0 0 24px 0;
+      font-family: "Times New Roman", Georgia, serif;
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: #1f2937;
+    }
+    h2 {
+      font-size: 14.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #18181b;
+      margin: 26px 0 10px 0;
+      padding-bottom: 4px;
+      border-bottom: 1px solid #e4e4e7;
+    }
+    p {
+      font-family: "Times New Roman", Georgia, serif;
+      font-size: 14.8px;
+      line-height: 1.58;
+      color: #1a1a1a;
+      margin: 0 0 11px 0;
+    }
+    .eq-box {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      padding: 13px 18px;
+      margin: 12px 0 16px 0;
+      font-family: "Times New Roman", Georgia, serif;
+      font-size: 15.5px;
+      line-height: 1.75;
+      color: #0f172a;
+    }
+    .eq-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+    }
+    .eq-num {
+      color: #64748b;
+      font-size: 13px;
+      font-style: normal;
+      flex-shrink: 0;
+    }
+    .samplers {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 18px;
+      margin: 10px 0 16px 0;
+    }
+    .sampler-card {
+      border: 1px solid #e4e4e7;
+      border-radius: 4px;
+      padding: 10px 13px;
+      background: #ffffff;
+    }
+    .sampler-card .tag {
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .sampler-card p {
+      font-size: 13.5px;
+      line-height: 1.45;
+      margin: 0;
+      color: #3f3f46;
+    }
+    svg.fig {
+      width: 100%;
+      height: auto;
+      display: block;
+      margin-top: 8px;
+    }
+    .serif { font-family: "Times New Roman", Georgia, serif; }
+    .math { font-family: "Times New Roman", Georgia, serif; font-style: italic; }
+    .cap {
+      margin: 12px 0 0 0;
+      font-family: "Times New Roman", Georgia, serif;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: #1a1a1a;
+      text-align: justify;
+    }
+    table.impl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.6px;
+      margin-top: 6px;
+    }
+    table.impl th {
+      text-align: left;
+      font-weight: 600;
+      padding: 7px 10px;
+      border-top: 1.5px solid #111111;
+      border-bottom: 1px solid #52525b;
+      color: #111111;
+    }
+    table.impl td {
+      padding: 6.5px 10px;
+      border-bottom: 1px solid #e4e4e7;
+      color: #27272a;
+      vertical-align: top;
+    }
+    table.impl tr.sum td {
+      border-top: 1.2px solid #111111;
+      border-bottom: 1.5px solid #111111;
+      font-weight: 600;
+      color: #111111;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+    }
+    .agent-box {
+      margin-top: 18px;
+      padding: 12px 16px;
+      background: #f4f4f5;
+      border: 1px solid #d4d4d8;
+      border-radius: 4px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #27272a;
+    }
+    @media (max-width: 720px) {
+      .samplers { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="canvas">
+    <div class="paper-header">
+      <h1 class="paper-title">ST-kNN: Spatio-Temporal Top-K Collision Detection for Deformable Meshes</h1>
+      <p class="paper-sub">Minimal Reference Note &amp; Metal Implementation (<span class="mono">fast-collision-detection</span>)</p>
+    </div>
+
+    <div class="abstract">
+      <strong>Motivation.</strong>
+      Real-time cloth and thin-shell solvers run multiple small substeps per frame (e.g., 5 substeps at 60 Hz, &Delta;<em>t</em> = 1/300 s), yet standard broad-phase structures (BVH, LBVH, exact spatial hashes) discard all state and solve a full global spatial search from scratch on every substep.
+      Because mesh motion between substeps is continuous and bounded, exact single-frame 100% recall is unnecessary for penetration-free physics: a fixed-budget <em>spatio-temporal top-K</em> filter that carries persistent nearest candidates across time, propagates discoveries along mesh topology, and only occasionally samples space via a lossy rotating hash achieves <strong>O(1) bounded work per primitive</strong> and outperforms an 8-wide FP16 GPU BVH8 by <strong>2.4&ndash;2.6&times;</strong> on Apple M5.
+    </div>
+
+    <h2>1. General Formulation</h2>
+    <p>
+      Let <em>Q</em> be the set of query primitives (vertices for VT, or edges for EE) and <em>T</em> be the set of target primitives (triangles for VT, or edges for EE) on a deforming mesh with positions <strong>x</strong><sub><em>t</em></sub> at substep <em>t</em>.
+      Each query <em>q</em> &isin; <em>Q</em> maintains a fixed-size cache <em>C</em><sub><em>t</em></sub>(<em>q</em>) &sube; <em>T</em> of at most <em>K</em> non-adjacent target primitives ranked by exact squared distance <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>).
+      At each substep <em>t</em>, <strong>ST-kNN</strong> updates every query independently in parallel:
+    </p>
+
+    <div class="eq-box">
+      <div class="eq-row">
+        <div>
+          <em>P</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp;
+          <span style="color:#52525b;"><em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</span>
+          &nbsp;&cup;&nbsp;
+          <span style="color:#0f766e;">&bigcup;<sub><em>n</em> &isin; <em>N</em><sub><em>Q</em></sub>(<em>q</em>)</sub> <em>C</em><sub><em>t</em>&minus;1</sub><sup>(<em>m</em>)</sup>(<em>n</em>)</span>
+          &nbsp;&cup;&nbsp;
+          <span style="color:#1d4ed8;"><em>S</em><sub><em>t</em></sub>(<em>q</em>)</span>
+          &nbsp;&cup;&nbsp;
+          <span style="color:#c2410c;"><em>N</em><sub><em>T</em></sub>(<em>p</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>))</span>
+        </div>
+        <span class="eq-num">(1)</span>
+      </div>
+      <div class="eq-row">
+        <div>
+          <em>C</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp; TopK<sub><em>p</em> &isin; <em>P</em><sub><em>t</em></sub>(<em>q</em>)</sub>(<em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>)),
+          &qquad
+          <em>A</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp; { (<em>q</em>, <em>p</em>) : <em>p</em> &isin; <em>C</em><sub><em>t</em></sub>(<em>q</em>), &nbsp; <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>) &lt; <em>r</em> }
+        </div>
+        <span class="eq-num">(2)</span>
+      </div>
+    </div>
+
+    <p>
+      Here <em>C</em><sub><em>t</em>&minus;1</sub><sup>(<em>m</em>)</sup>(<em>n</em>) denotes the top-<em>m</em> cached entries of neighbor <em>n</em>, <em>p</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>) is the closest candidate found so far, and <em>A</em><sub><em>t</em></sub>(<em>q</em>) is the active contact set emitted within query radius <em>r</em>.
+      Crucially, <em>C</em><sub><em>t</em></sub>(<em>q</em>) retains candidates across substeps even as surfaces slide, fold, or temporarily separate.
+    </p>
+
+    <h2>2. The Four Proposal / Sampling Operators</h2>
+    <div class="samplers">
+      <div class="sampler-card">
+        <div class="tag"><span class="dot" style="background:#71717a;"></span>1. Temporal Reuse &mdash; <em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</div>
+        <p>Re-evaluates <em>q</em>'s own top-<em>K</em> candidates from substep <em>t</em>&minus;1 under the new positions <strong>x</strong><sub><em>t</em></sub>, preserving persistent contacts at zero discovery cost.</p>
+      </div>
+      <div class="sampler-card">
+        <div class="tag"><span class="dot" style="background:#0d9488;"></span>2. Query-Mesh Propagation &mdash; <em>N</em><sub><em>Q</em></sub>(<em>q</em>)</div>
+        <p>Pulls top-<em>m</em> candidates from <em>q</em>'s mesh neighbors (Graph-JFA). Once any single primitive touches an opposing fold, contact floods across the patch in O(1) substeps.</p>
+      </div>
+      <div class="sampler-card">
+        <div class="tag"><span class="dot" style="background:#2563eb;"></span>3. Amortized Lossy Spatial Probe &mdash; <em>S</em><sub><em>t</em></sub>(<em>q</em>)</div>
+        <p>Seeds newly arriving contacts via a fixed-slot rotating hash (no CSR prefix-sum). Hash collisions are harmless&mdash;accumulated over time in Top-<em>K</em>&mdash;and the probe can be skipped on odd substeps (<em>S</em><sub><em>t</em></sub> = &empty;).</p>
+      </div>
+      <div class="sampler-card">
+        <div class="tag"><span class="dot" style="background:#ea580c;"></span>4. Target-Mesh Adjacency &mdash; <em>N</em><sub><em>T</em></sub>(<em>p</em><sup>*</sup>)</div>
+        <p>Expands 1-ring adjacent faces/edges around the current closest hit <em>p</em><sup>*</sup> on the opposing surface, tracking sliding contacts smoothly without needing a spatial query.</p>
+      </div>
+    </div>
+
+    <!-- ==================== CLEAN SIGGRAPH-STYLE 3-PANEL VECTOR FIGURE ==================== -->
+    <svg class="fig" viewBox="0 0 1050 326" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="ak" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#18181b" />
+        </marker>
+        <marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 9.5 5 L 0 9 z" fill="#dc2626" />
+        </marker>
+        <marker id="ao" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#ea580c" />
+        </marker>
+        <marker id="ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb" />
+        </marker>
+        <marker id="at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0d9488" />
+        </marker>
+        <marker id="ag" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+          <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#71717a" />
+        </marker>
+      </defs>
+
+      <line x1="340" y1="36" x2="340" y2="312" stroke="#e4e4e7" stroke-width="1" />
+      <line x1="710" y1="36" x2="710" y2="312" stroke="#e4e4e7" stroke-width="1" />
+
+      <text x="170" y="20" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">(a) Spatio-Temporal Proposals</text>
+      <text x="525" y="20" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">(b) Top-K Insertion Filter</text>
+      <text x="880" y="20" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">(c) Ranked Closest Primitives</text>
+
+      <!-- PANEL (a) -->
+      <g>
+        <rect x="136" y="190" width="78" height="44" rx="2" fill="#eff6ff" fill-opacity="0.65" stroke="#2563eb" stroke-width="1.1" stroke-dasharray="4 3" />
+        <polyline points="26,144 82,118 140,112" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        <polyline points="198,118 254,132 308,154" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        <line x1="82" y1="118" x2="140" y2="112" stroke="#0d9488" stroke-width="3.8" stroke-linecap="round" />
+        <line x1="140" y1="112" x2="198" y2="118" stroke="#18181b" stroke-width="4.6" stroke-linecap="round" />
+        <g fill="#ffffff" stroke="#475569" stroke-width="1.4">
+          <circle cx="26" cy="144" r="3.2" />
+          <circle cx="82" cy="118" r="3.6" stroke="#0d9488" />
+          <circle cx="140" cy="112" r="3.8" stroke="#18181b" stroke-width="1.7" />
+          <circle cx="198" cy="118" r="3.8" stroke="#18181b" stroke-width="1.7" />
+          <circle cx="254" cy="132" r="3.2" />
+          <circle cx="308" cy="154" r="3.2" />
+        </g>
+        <text x="96" y="102" text-anchor="middle" font-size="13" class="math" fill="#0f766e">e<tspan dy="3" font-size="9" font-style="normal">n</tspan></text>
+        <text x="182" y="102" text-anchor="middle" font-size="13.5" font-weight="700" class="math" fill="#18181b">e<tspan dy="3" font-size="9.5" font-style="normal">q</tspan></text>
+        <path d="M 114 108 Q 140 66 164 106" fill="none" stroke="#0d9488" stroke-width="1.6" marker-end="url(#at)" />
+
+        <polyline points="26,258 84,232 144,212 204,210 260,230 308,256" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        <line x1="84" y1="232" x2="144" y2="212" stroke="#ea580c" stroke-width="3.8" stroke-linecap="round" />
+        <line x1="144" y1="212" x2="204" y2="210" stroke="#dc2626" stroke-width="4.2" stroke-linecap="round" />
+        <line x1="204" y1="210" x2="260" y2="230" stroke="#64748b" stroke-width="3.4" stroke-linecap="round" />
+        <g fill="#ffffff" stroke="#475569" stroke-width="1.4">
+          <circle cx="26" cy="258" r="3.2" />
+          <circle cx="84" cy="232" r="3.6" stroke="#ea580c" />
+          <circle cx="144" cy="212" r="3.8" stroke="#dc2626" stroke-width="1.7" />
+          <circle cx="204" cy="210" r="3.8" stroke="#dc2626" stroke-width="1.7" />
+          <circle cx="260" cy="230" r="3.6" stroke="#64748b" />
+          <circle cx="308" cy="256" r="3.2" />
+        </g>
+        <text x="114" y="246" text-anchor="middle" font-size="12.5" class="math" fill="#c2410c">e<tspan dy="3" font-size="9" font-style="normal">adj</tspan></text>
+        <text x="174" y="228" text-anchor="middle" font-size="13" font-weight="700" class="math" fill="#dc2626">e<tspan dy="3" font-size="9" font-style="normal">new</tspan></text>
+        <text x="238" y="243" text-anchor="middle" font-size="12.5" class="math" fill="#475569">e<tspan dy="3" font-size="9" font-style="normal">old</tspan></text>
+
+        <line x1="173" y1="202" x2="170" y2="124" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ab)" />
+        <line x1="228" y1="212" x2="184" y2="124" stroke="#71717a" stroke-width="1.4" stroke-dasharray="2.5 2.5" marker-end="url(#ag)" />
+        <path d="M 156 203 Q 138 190 120 212" fill="none" stroke="#ea580c" stroke-width="1.5" marker-end="url(#ao)" />
+
+        <g transform="translate(26, 286)" font-size="10.8" fill="#3f3f46">
+          <line x1="0" y1="0" x2="15" y2="0" stroke="#71717a" stroke-width="1.5" stroke-dasharray="2.5 2.5" />
+          <text x="20" y="3.5">Temporal (<tspan class="math">t</tspan>&minus;1)</text>
+          <line x1="138" y1="0" x2="153" y2="0" stroke="#0d9488" stroke-width="1.7" />
+          <text x="158" y="3.5">Query neighbor</text>
+
+          <line x1="0" y1="18" x2="15" y2="18" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" />
+          <text x="20" y="21.5">Lossy hash probe</text>
+          <line x1="138" y1="18" x2="153" y2="18" stroke="#ea580c" stroke-width="1.7" />
+          <text x="158" y="21.5">Target adjacency</text>
+        </g>
+      </g>
+
+      <!-- PANEL (b) -->
+      <g>
+        <rect x="412" y="46" width="140" height="32" rx="3" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5" />
+        <text x="482" y="66" text-anchor="middle" font-size="12" fill="#991b1b">
+          <tspan font-weight="700" class="math" fill="#dc2626">e</tspan><tspan dy="2.5" font-size="9" fill="#dc2626">new</tspan><tspan dy="-2.5"> : </tspan><tspan class="math">d</tspan> = 0.42 <tspan class="math">r</tspan>
+        </text>
+        <line x1="482" y1="78" x2="482" y2="112" stroke="#dc2626" stroke-width="1.7" marker-end="url(#ar)" />
+
+        <text x="372" y="106" font-size="11" font-weight="600" fill="#52525b">Before</text>
+        <text x="676" y="106" text-anchor="end" font-size="10.5" class="serif" fill="#71717a">
+          <tspan class="math">d</tspan><tspan dy="2" font-size="8">1</tspan><tspan dy="-2"> &lt; </tspan><tspan class="math">d</tspan><tspan dy="2" font-size="8">2</tspan><tspan dy="-2"> &lt; &hellip; &lt; </tspan><tspan class="math">d</tspan><tspan dy="2" font-size="8">K</tspan>
+        </text>
+
+        <rect x="372" y="116" width="66" height="40" rx="2.5" fill="#ffffff" stroke="#18181b" stroke-width="1.2" />
+        <text x="405" y="132" text-anchor="middle" font-size="11.5" font-weight="700" class="math" fill="#18181b">e<tspan dy="2.5" font-size="8.5" font-style="normal">(1)</tspan></text>
+        <text x="405" y="148" text-anchor="middle" font-size="10.8" class="serif" fill="#3f3f46">0.31 <tspan class="math">r</tspan></text>
+
+        <rect x="449" y="116" width="66" height="40" rx="2.5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.2" />
+        <text x="482" y="132" text-anchor="middle" font-size="11.5" font-weight="700" class="math" fill="#c2410c">e<tspan dy="2.5" font-size="8.5" font-style="normal">(2)</tspan></text>
+        <text x="482" y="148" text-anchor="middle" font-size="10.8" class="serif" fill="#9a3412">0.68 <tspan class="math">r</tspan></text>
+
+        <rect x="526" y="116" width="66" height="40" rx="2.5" fill="#f4f4f5" stroke="#71717a" stroke-width="1.1" />
+        <text x="559" y="132" text-anchor="middle" font-size="11.5" class="math" fill="#3f3f46">e<tspan dy="2.5" font-size="8.5" font-style="normal">(3)</tspan></text>
+        <text x="559" y="148" text-anchor="middle" font-size="10.8" class="serif" fill="#52525b">0.91 <tspan class="math">r</tspan></text>
+
+        <text x="601" y="140" text-anchor="middle" font-size="13" fill="#71717a">&hellip;</text>
+
+        <rect x="610" y="116" width="66" height="40" rx="2.5" fill="#f4f4f5" stroke="#a1a1aa" stroke-width="1.1" stroke-dasharray="3.5 2.5" />
+        <text x="643" y="132" text-anchor="middle" font-size="11.5" class="math" fill="#71717a">e<tspan dy="2.5" font-size="8.5" font-style="normal">(K)</tspan></text>
+        <text x="643" y="148" text-anchor="middle" font-size="10.8" class="serif" fill="#71717a">1.40 <tspan class="math">r</tspan></text>
+
+        <line x1="405" y1="158" x2="405" y2="206" stroke="#71717a" stroke-width="1.2" marker-end="url(#ag)" />
+        <path d="M 482 158 C 482 184, 559 180, 559 206" fill="none" stroke="#ea580c" stroke-width="1.5" marker-end="url(#ao)" />
+        <path d="M 559 158 C 562 176, 588 180, 602 186" fill="none" stroke="#71717a" stroke-width="1.2" stroke-dasharray="3 2" marker-end="url(#ag)" />
+        <line x1="643" y1="158" x2="643" y2="180" stroke="#dc2626" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#ar)" />
+        <text x="643" y="194" text-anchor="middle" font-size="10.2" font-weight="600" fill="#dc2626">evict</text>
+
+        <text x="372" y="202" font-size="11" font-weight="600" fill="#111111">After</text>
+
+        <rect x="372" y="210" width="66" height="40" rx="2.5" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5" />
+        <text x="405" y="226" text-anchor="middle" font-size="11.5" font-weight="700" class="math" fill="#dc2626">e<tspan dy="2.5" font-size="8.5" font-style="normal">(1)</tspan></text>
+        <text x="405" y="242" text-anchor="middle" font-size="10.8" class="serif" fill="#991b1b">0.31 <tspan class="math">r</tspan></text>
+
+        <rect x="449" y="210" width="66" height="40" rx="2.5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5" />
+        <text x="482" y="226" text-anchor="middle" font-size="11.5" font-weight="700" class="math" fill="#c2410c">e<tspan dy="2.5" font-size="8.5" font-style="normal">new</tspan></text>
+        <text x="482" y="242" text-anchor="middle" font-size="10.8" class="serif" fill="#9a3412">0.42 <tspan class="math">r</tspan></text>
+
+        <rect x="526" y="210" width="66" height="40" rx="2.5" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.3" />
+        <text x="559" y="226" text-anchor="middle" font-size="11.5" font-weight="600" class="math" fill="#0f766e">e<tspan dy="2.5" font-size="8.5" font-style="normal">(2)</tspan></text>
+        <text x="559" y="242" text-anchor="middle" font-size="10.8" class="serif" fill="#115e59">0.68 <tspan class="math">r</tspan></text>
+
+        <text x="601" y="234" text-anchor="middle" font-size="13" fill="#71717a">&hellip;</text>
+
+        <rect x="610" y="210" width="66" height="40" rx="2.5" fill="#f4f4f5" stroke="#71717a" stroke-width="1.1" />
+        <text x="643" y="226" text-anchor="middle" font-size="11.5" class="math" fill="#52525b">e<tspan dy="2.5" font-size="8.5" font-style="normal">(K&minus;1)</tspan></text>
+        <text x="643" y="242" text-anchor="middle" font-size="10.8" class="serif" fill="#52525b">0.91 <tspan class="math">r</tspan></text>
+
+        <path d="M 374 260 L 374 267 L 590 267 L 590 260" fill="none" stroke="#18181b" stroke-width="1.2" />
+        <text x="482" y="283" text-anchor="middle" font-size="11" font-weight="600" fill="#18181b">emit active (<tspan class="math">d &lt; r</tspan>)</text>
+
+        <path d="M 612 260 L 612 267 L 674 267 L 674 260" fill="none" stroke="#71717a" stroke-width="1.2" />
+        <text x="643" y="283" text-anchor="middle" font-size="10.8" fill="#71717a">persist (<tspan class="math">t</tspan>+1)</text>
+      </g>
+
+      <!-- PANEL (c) -->
+      <g>
+        <circle cx="885" cy="134" r="86" fill="#fef2f2" fill-opacity="0.22" stroke="#dc2626" stroke-width="1.15" stroke-dasharray="5 3.5" />
+        <line x1="885" y1="134" x2="958" y2="90" stroke="#dc2626" stroke-width="0.9" stroke-dasharray="2.5 2.5" opacity="0.65" />
+        <text x="954" y="84" font-size="12" class="math" fill="#dc2626">r</text>
+
+        <polyline points="742,164 798,138 856,132" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        <polyline points="914,138 970,152 1024,174" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        <line x1="856" y1="132" x2="914" y2="138" stroke="#18181b" stroke-width="4.6" stroke-linecap="round" />
+        <g fill="#ffffff" stroke="#475569" stroke-width="1.4">
+          <circle cx="742" cy="164" r="3.2" />
+          <circle cx="798" cy="138" r="3.2" />
+          <circle cx="856" cy="132" r="3.8" stroke="#18181b" stroke-width="1.7" />
+          <circle cx="914" cy="138" r="3.8" stroke="#18181b" stroke-width="1.7" />
+          <circle cx="970" cy="152" r="3.2" />
+          <circle cx="1024" cy="174" r="3.2" />
+        </g>
+        <text x="885" y="120" text-anchor="middle" font-size="13.5" font-weight="700" class="math" fill="#18181b">e<tspan dy="3" font-size="9.5" font-style="normal">q</tspan></text>
+
+        <polyline points="742,262 800,234 858,212 918,210 974,230 1024,258" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        <line x1="858" y1="212" x2="918" y2="210" stroke="#dc2626" stroke-width="4.4" stroke-linecap="round" />
+        <line x1="800" y1="234" x2="858" y2="212" stroke="#ea580c" stroke-width="3.8" stroke-linecap="round" />
+        <line x1="918" y1="210" x2="974" y2="230" stroke="#0d9488" stroke-width="3.4" stroke-linecap="round" />
+        <line x1="742" y1="262" x2="800" y2="234" stroke="#71717a" stroke-width="2.8" stroke-linecap="round" />
+
+        <g fill="#ffffff" stroke="#475569" stroke-width="1.4">
+          <circle cx="742" cy="262" r="3.2" />
+          <circle cx="800" cy="234" r="3.6" stroke="#ea580c" />
+          <circle cx="858" cy="212" r="3.8" stroke="#dc2626" stroke-width="1.7" />
+          <circle cx="918" cy="210" r="3.8" stroke="#dc2626" stroke-width="1.7" />
+          <circle cx="974" cy="230" r="3.6" stroke="#0d9488" />
+          <circle cx="1024" cy="258" r="3.2" />
+        </g>
+
+        <line x1="886" y1="141" x2="888" y2="203" stroke="#dc2626" stroke-width="2.6" marker-end="url(#ar)" />
+        <text x="899" y="177" text-anchor="middle" font-size="11.5" font-weight="700" class="math" fill="#dc2626">d<tspan dy="2.5" font-size="8.5" font-style="normal">1</tspan></text>
+
+        <line x1="874" y1="141" x2="835" y2="216" stroke="#ea580c" stroke-width="2.0" marker-end="url(#ao)" />
+        <text x="843" y="178" text-anchor="middle" font-size="11.5" font-weight="700" class="math" fill="#ea580c">d<tspan dy="2.5" font-size="8.5" font-style="normal">2</tspan></text>
+
+        <line x1="898" y1="141" x2="940" y2="212" stroke="#0d9488" stroke-width="1.7" marker-end="url(#at)" />
+        <text x="933" y="178" text-anchor="middle" font-size="11.5" font-weight="600" class="math" fill="#0d9488">d<tspan dy="2.5" font-size="8.5" font-style="normal">3</tspan></text>
+
+        <line x1="864" y1="140" x2="778" y2="241" stroke="#71717a" stroke-width="1.2" stroke-dasharray="3.5 3" marker-end="url(#ag)" />
+        <text x="795" y="205" text-anchor="middle" font-size="11" class="math" fill="#71717a">d<tspan dy="2.5" font-size="8" font-style="normal">4</tspan></text>
+
+        <g transform="translate(742, 286)" font-size="10.8" fill="#3f3f46">
+          <line x1="0" y1="0" x2="15" y2="0" stroke="#dc2626" stroke-width="2.6" />
+          <text x="20" y="3.5">1st closest</text>
+          <line x1="142" y1="0" x2="157" y2="0" stroke="#ea580c" stroke-width="2.0" />
+          <text x="162" y="3.5">2nd closest</text>
+
+          <line x1="0" y1="18" x2="15" y2="18" stroke="#0d9488" stroke-width="1.7" />
+          <text x="20" y="21.5">3rd closest</text>
+          <line x1="142" y1="18" x2="157" y2="18" stroke="#71717a" stroke-width="1.2" stroke-dasharray="3.5 3" />
+          <text x="162" y="21.5">cached (<tspan class="math">d &ge; r</tspan>)</text>
+        </g>
+      </g>
+    </svg>
+
+    <p class="cap">
+      <strong>Figure 1. General ST-kNN pipeline for edge&ndash;edge (and vertex&ndash;triangle) self-collision discovery.</strong>
+      <strong>(a)</strong> Each query primitive <span class="math">e<sub>q</sub></span> gathers a bounded candidate pool from temporal reuse (<span class="math">e<sub>old</sub></span>), query-mesh neighbor propagation (<span class="math">e<sub>n</sub></span>), an optional amortized lossy spatial probe (<span class="math">e<sub>new</sub></span>), and local target-mesh adjacency (<span class="math">e<sub>adj</sub></span>).
+      <strong>(b)</strong> Candidates are scored by exact squared distance and maintained in a fixed-size register top-<em>K</em> cache (<span class="mono">uint4</span>, <em>K</em>=4).
+      <strong>(c)</strong> Ranked hits within radius <span class="math">r</span> are emitted as active contacts and shared with neighbors on substep <em>t</em>+1.
+    </p>
+
+    <h2>3. Concrete Metal Instantiation (<span class="mono">StKnn.metal</span>)</h2>
+    <table class="impl">
+      <thead>
+        <tr>
+          <th>Operator</th>
+          <th>Exact Metal Implementation (VT / EE)</th>
+          <th>Schedule (<span class="mono">hashStride = 2</span>)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Temporal reuse</strong></td>
+          <td>Vectorized <span class="mono">uint4</span> (<span class="mono">K=4</span>) ping-pong cache <span class="mono">CandA &harr; CandB</span>; zero-work early-out when <span class="mono">doHash==0 &amp;&amp; !hasSeed</span></td>
+          <td>Every substep</td>
+        </tr>
+        <tr>
+          <td><strong>Query-mesh propagation</strong></td>
+          <td>VT: 6 1-ring vertex neighbors &times; top-2 (<span class="mono">&le;12</span> tests); EE: 4 adjacent edges &times; top-1 (<span class="mono">&le;4</span> tests)</td>
+          <td>Every substep</td>
+        </tr>
+        <tr>
+          <td><strong>Lossy spatial probe</strong></td>
+          <td>Direct-slot <span class="mono">2&times;2&times;2</span> hash (<span class="mono">16K&ndash;131K</span> buckets, cell <span class="mono">1.72r</span>, <span class="mono">8</span> VT / <span class="mono">5</span> EE slots, rotating overflow) + 32B <span class="mono">EdgeData</span></td>
+          <td>Even substeps only (<span class="mono">doHash=1</span>); <strong>100% hash-free</strong> on odd substeps</td>
+        </tr>
+        <tr>
+          <td><strong>Target adjacency</strong></td>
+          <td>Expand <span class="mono">faceAdj4</span> (4 faces) around closest face <span class="mono">bestF0</span> / <span class="mono">edgeAdj8</span> (4 edges) around <span class="mono">bestE0</span></td>
+          <td>Every substep</td>
+        </tr>
+        <tr>
+          <td><strong>1-ring exclusion</strong></td>
+          <td>Zero-bandwidth <span class="mono">ring6</span> check with <span class="mono">2.4 mm</span> crease guard so sharp self-folds still collide; canonical EE (<span class="mono">e &lt; other</span>)</td>
+          <td>Inlined in distance evaluator</td>
+        </tr>
+        <tr class="sum">
+          <td>Apple M5 Performance</td>
+          <td><strong>8K Two-Layer:</strong> <span class="mono">0.115 ms/step</span> (99.0% recall) &nbsp;|&nbsp; <strong>32K Two-Layer:</strong> <span class="mono">0.68&ndash;0.72 ms/step</span> (91&ndash;94% recall)</td>
+          <td><strong>2.4&ndash;2.6&times; faster</strong> than exact 8-wide FP16 GPU BVH8</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="agent-box">
+      <strong>Quickstart for Hillclimbing with Your Coding Agent:</strong><br />
+      Core shaders live in <span class="mono">Sources/FastCollision/Resources/StKnn.metal</span> and <span class="mono">Bvh8.metal</span>.
+      Zero-copy Metal solver hook is <span class="mono">FastCollisionEngine.encodeDetect(...)</span>; C99 ABI is <span class="mono">include/fast_collision.h</span>; Python + NumPy wrapper is <span class="mono">python/fast_collision.py</span>.
+      Build &amp; run over-time temporal benchmarks with <span class="mono">bash scripts/build.sh &amp;&amp; .build/release/fcd-bench &amp;&amp; python3 python/bench_temporal.py</span>.
+    </div>
+  </div>
+</body>
+</html>
