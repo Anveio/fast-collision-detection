@@ -394,7 +394,7 @@ inline void evalEdgeCand(
     device const float* pos, device const uint* edges, device const EdgeData* edgeData,
     thread uint* bestId, thread float* bestD2, thread uint& worstIdx, thread float& worstD2
 ) {
-    if (oe == INVALID_ID || oe == e || alreadyInTopK(oe, bestId)) return;
+    if (oe == INVALID_ID || oe <= e || alreadyInTopK(oe, bestId)) return;
     uint v0, v1;
     float3 q0, d2;
     if (usePacked) {
