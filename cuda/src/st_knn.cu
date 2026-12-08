@@ -380,7 +380,9 @@ __global__ void st_prop_ee_kernel(
     uint32_t* __restrict__ pairCounts,
     uint32_t* __restrict__ eePair0,
     uint32_t* __restrict__ eePair1,
-    const uint32_t* __restrict__ vertGraph8
+    const uint32_t* __restrict__ vertGraph8,
+    const uint32_t* __restrict__ faceHashCount,
+    const uint32_t* __restrict__ faceHashSlots
 ) {
     const uint32_t e = blockIdx.x * blockDim.x + threadIdx.x;
     uint32_t emitE[CAND_K];
@@ -407,7 +409,8 @@ __global__ void st_prop_ee_kernel(
             if (c0 != INVALID_ID) hasSeed = true;
         }
 
-        if (!hasSeed) {
+        // On hash steps an edge with no seeds still runs: step 3b below can find it a first candidate.
+        if (!hasSeed && u.doHash == 0u) {
             reinterpret_cast<uint4*>(eeCandOut)[e] = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
         } else {
             const float3 p0 = readV3(pos, u0);
@@ -466,6 +469,26 @@ __global__ void st_prop_ee_kernel(
                 evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 0u), pos, edges, bestId, bestD2, worstIdx, worstD2);
                 evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 1u), pos, edges, bestId, bestD2, worstIdx, worstD2);
                 evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 2u), pos, edges, bestId, bestD2, worstIdx, worstD2);
+            }
+
+            // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
+            //     hash is fresh and the list still has an open slot, try the edges of the faces in the
+            //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
+            if (u.doHash != 0u && worstD2 == trackR2) {
+                const float halfInvC = 0.5f * u.invHashCell;
+                const int32_t mx = static_cast<int32_t>(floorf((p0.x + p1.x) * halfInvC));
+                const int32_t my = static_cast<int32_t>(floorf((p0.y + p1.y) * halfInvC));
+                const int32_t mz = static_cast<int32_t>(floorf((p0.z + p1.z) * halfInvC));
+                const uint32_t h = hashCell3(mx, my, mz, u.hashMask);
+                uint32_t cnt = __ldg(faceHashCount + h);
+                if (cnt > HASH_SLOTS_VT) cnt = HASH_SLOTS_VT;
+                const uint32_t hBase = h * 8u;
+                for (uint32_t s = 0u; s < cnt; ++s) {
+                    const uint32_t feBase = __ldg(faceHashSlots + hBase + s) * 3u;
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 0u), pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 1u), pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(faceEdges + feBase + 2u), pos, edges, bestId, bestD2, worstIdx, worstD2);
+                }
             }
 
             // 4) Post-JFA 1-ring edge expansion around closest edge
@@ -574,7 +597,7 @@ cudaError_t launchStKnn(
             d_vtCandOut, d_faceEdges,
             d_eeCandIn, d_eeCandOut,
             d_pairCounts, d_eePair0, d_eePair1,
-            d_vertGraph8
+            d_vertGraph8, d_faceHashCount, d_faceHashSlots
         );
     }
     return cudaGetLastError();
