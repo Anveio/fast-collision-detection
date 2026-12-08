@@ -82,7 +82,13 @@ fcd_destroy(det);
 ## Python Interface (`python/fast_collision.py`)
 
 ```bash
+# Apple Metal (macOS)
 bash scripts/build.sh
+# NVIDIA CUDA (Linux)
+bash scripts/build_cuda.sh
+# NVIDIA CUDA (Windows PowerShell)
+powershell -ExecutionPolicy Bypass -File scripts/build_cuda.ps1
+
 python3 python/bench_temporal.py
 ```
 
@@ -91,6 +97,31 @@ from fast_collision import CollisionDetector
 
 det = CollisionDetector(rest_positions, faces, backend="st-knn", query_radius=0.0075)
 vt_pairs, ee_pairs, gpu_ms = det.detect(positions)
+```
+
+## NVIDIA CUDA Backend (`cuda/`)
+
+Full feature-parity CUDA C++17 port of both **`st-knn`** and **`bvh8`** (96-byte conservative FP16 `__half2` nodes, warp-level prefix-sum compaction, identical C99 ABI `include/fast_collision.h`, plus zero-copy CUDA stream / CUDA Graph integration via `cuda/include/fast_collision_cuda.h`).
+
+```bash
+# Linux (auto-detects local GPU arch, or set FCD_CUDA_ARCH=sm_89)
+bash scripts/score_cuda.sh                 # standalone sync C ABI (mirrors fcd-bench)
+bash scripts/score_cuda.sh --device-only   # zero-copy device stream (mirrors encodeDetect)
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts/score_cuda.ps1 --device-only
+```
+
+Zero-copy solver integration directly into an existing `cudaStream_t` (CUDA Graph capturable, zero host copies/sync):
+
+```c
+#include "fast_collision_cuda.h"
+
+int32_t ran = fcd_cuda_encode_detect(
+    det, d_positions, 0.0075f,
+    d_vt_v, d_vt_f, d_ee_0, d_ee_1, d_counters,
+    0, 0, stream
+);
 ```
 
 ## License
