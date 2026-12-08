@@ -29,50 +29,41 @@ public struct CollisionMesh {
         self.faces = faces
 
         // 1) Build unique undirected edges (or use caller-provided edge list)
-        var edgeList: [UInt32]
+        var edgeList = explicitEdges ?? []
         var edgeKeyToId = [UInt64: UInt32]()
-        if let provided = explicitEdges {
-            edgeList = provided
-            let eCnt = provided.count / 2
-            edgeKeyToId.reserveCapacity(eCnt * 2)
-            for e in 0..<eCnt {
-                let a = provided[e * 2], b = provided[e * 2 + 1]
-                let key = (UInt64(min(a, b)) << 32) | UInt64(max(a, b))
-                edgeKeyToId[key] = UInt32(e)
+        func edgeKey(_ a: UInt32, _ b: UInt32) -> UInt64 {
+            (UInt64(min(a, b)) << 32) | UInt64(max(a, b))
+        }
+        if explicitEdges != nil {
+            edgeKeyToId.reserveCapacity(edgeList.count / 2)
+            for e in 0..<(edgeList.count / 2) {
+                edgeKeyToId[edgeKey(edgeList[e * 2], edgeList[e * 2 + 1])] = UInt32(e)
             }
         } else {
-            edgeList = []
             edgeList.reserveCapacity(fCount * 3)
             edgeKeyToId.reserveCapacity(fCount * 3)
-            for f in 0..<fCount {
-                let v0 = faces[f * 3], v1 = faces[f * 3 + 1], v2 = faces[f * 3 + 2]
-                let triEdges: [(UInt32, UInt32)] = [(v0, v1), (v1, v2), (v2, v0)]
-                for (a, b) in triEdges {
-                    let lo = min(a, b), hi = max(a, b)
-                    let key = (UInt64(lo) << 32) | UInt64(hi)
-                    if edgeKeyToId[key] == nil {
-                        let eid = UInt32(edgeList.count / 2)
-                        edgeKeyToId[key] = eid
-                        edgeList.append(lo)
-                        edgeList.append(hi)
-                    }
+        }
+
+        var fEdges = [UInt32](repeating: UInt32.max, count: fCount * 3)
+        for f in 0..<fCount {
+            let base = f * 3
+            for k in 0..<3 {
+                let a = faces[base + k], b = faces[base + (k + 1) % 3]
+                let key = edgeKey(a, b)
+                if let id = edgeKeyToId[key] {
+                    fEdges[base + k] = id
+                } else if explicitEdges == nil {
+                    let id = UInt32(edgeList.count / 2)
+                    edgeList.append(min(a, b))
+                    edgeList.append(max(a, b))
+                    edgeKeyToId[key] = id
+                    fEdges[base + k] = id
                 }
             }
         }
         let eCount = edgeList.count / 2
         self.edgeCount = eCount
         self.edges = edgeList
-
-        var fEdges = [UInt32](repeating: UInt32.max, count: fCount * 3)
-        for f in 0..<fCount {
-            let v0 = faces[f * 3], v1 = faces[f * 3 + 1], v2 = faces[f * 3 + 2]
-            let pairs: [(UInt32, UInt32)] = [(v0, v1), (v1, v2), (v2, v0)]
-            for k in 0..<3 {
-                let a = pairs[k].0, b = pairs[k].1
-                let key = (UInt64(min(a, b)) << 32) | UInt64(max(a, b))
-                fEdges[f * 3 + k] = edgeKeyToId[key] ?? UInt32.max
-            }
-        }
         self.faceEdges = fEdges
 
         // 2) Compute average edge length + vertex 1-ring adjacency + incident edge lists
@@ -164,11 +155,10 @@ public struct CollisionMesh {
         // 5) Face adjacency (edge-sharing faces + 1 2-hop face)
         var edgeFaces = [[UInt32]](repeating: [], count: eCount)
         for f in 0..<fCount {
-            let v0 = faces[f * 3], v1 = faces[f * 3 + 1], v2 = faces[f * 3 + 2]
-            for (a, b) in [(v0, v1), (v1, v2), (v2, v0)] {
-                let key = (UInt64(min(a, b)) << 32) | UInt64(max(a, b))
-                if let eid = edgeKeyToId[key] {
-                    edgeFaces[Int(eid)].append(UInt32(f))
+            for k in 0..<3 {
+                let edge = fEdges[f * 3 + k]
+                if edge != UInt32.max {
+                    edgeFaces[Int(edge)].append(UInt32(f))
                 }
             }
         }
@@ -203,35 +193,26 @@ public struct CollisionMesh {
 
         // 6) Edge adjacency (up to 6 vertex-sharing edges + 2 2-hop edges)
         var eAdj8 = [UInt32](repeating: UInt32.max, count: eCount * 8)
+        var adj = [UInt32]()
         for e in 0..<eCount {
             let a = Int(edgeList[e * 2]), b = Int(edgeList[e * 2 + 1])
-            var adj = [UInt32]()
+            adj.removeAll(keepingCapacity: true)
             for ne in vEdges[a] where Int(ne) != e { adj.append(ne) }
             for ne in vEdges[b] where Int(ne) != e && !adj.contains(ne) { adj.append(ne) }
-            var out = 0
-            for i in 0..<min(6, adj.count) {
-                eAdj8[e * 8 + out] = adj[i]
-                out += 1
+            var out = min(6, adj.count)
+            for i in 0..<out {
+                eAdj8[e * 8 + i] = adj[i]
             }
-            if !adj.isEmpty && out < 8 {
-                let first = Int(adj[0])
-                let fa = Int(edgeList[first * 2]), fb = Int(edgeList[first * 2 + 1])
-                for nne in vEdges[fa] + vEdges[fb] {
-                    if Int(nne) != e && !adj.contains(nne) && out < 8 {
-                        eAdj8[e * 8 + out] = nne
+
+            // Visit both endpoints in order without copying their incident edge lists.
+            for i in 0..<min(2, adj.count) {
+                let via = Int(i == 0 ? adj[0] : adj[adj.count - 1])
+                jump: for endpoint in 0..<2 {
+                    let vertex = Int(edgeList[via * 2 + endpoint])
+                    for ne in vEdges[vertex] where Int(ne) != e && !adj.contains(ne) {
+                        eAdj8[e * 8 + out] = ne
                         out += 1
-                        break
-                    }
-                }
-            }
-            if adj.count > 1 && out < 8 {
-                let second = Int(adj[adj.count - 1])
-                let sa = Int(edgeList[second * 2]), sb = Int(edgeList[second * 2 + 1])
-                for nne in vEdges[sa] + vEdges[sb] {
-                    if Int(nne) != e && !adj.contains(nne) && out < 8 {
-                        eAdj8[e * 8 + out] = nne
-                        out += 1
-                        break
+                        break jump
                     }
                 }
             }
