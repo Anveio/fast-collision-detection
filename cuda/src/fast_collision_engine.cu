@@ -93,7 +93,6 @@ public:
     uint32_t maxEePairs = 0;
     uint32_t hashBuckets = 16384;
     uint32_t stepCounter = 0;
-    bool hasExtendedVertexRings = false;
     uint32_t bvhDetectCount = 0;
 
     // Static topology buffers
@@ -208,7 +207,6 @@ public:
         std::vector<uint4> vertAdj4(static_cast<size_t>(v) * 2);
         for (uint32_t i = 0; i < v; ++i) {
             const size_t base = static_cast<size_t>(i) * 8;
-            if (mesh.vertAdj8[base + 6] != UINT32_MAX) hasExtendedVertexRings = true;
             vertAdj4[static_cast<size_t>(i) * 2 + 0] = make_uint4(
                 mesh.vertAdj8[base + 0], mesh.vertAdj8[base + 1],
                 mesh.vertAdj8[base + 2], mesh.vertAdj8[base + 3]);
@@ -559,7 +557,7 @@ public:
         stU.hashBuckets = hashBuckets;
         stU.hashMask    = hashBuckets - 1u;
         stU.detectCount = curDetect;
-        stU.edgeProbePhase = hasExtendedVertexRings ? curDetect : 0u;
+        stU.edgeProbePhase = curDetect;
         stU.queryRadius = qR;
         stU.invHashCell = 1.0f / fmaxf(qR * 0.75f + mesh.avgEdgeLen * 0.65f, mesh.avgEdgeLen);
         stU.doHash      = doHash;

@@ -790,7 +790,7 @@ public final class FastCollisionEngine {
             doHash = config.hashStride > 1 ? 2 : 1
         }
         stU.detectCount = curDetect
-        stU.edgeProbePhase = mesh.hasExtendedVertexRings ? curDetect : 0
+        stU.edgeProbePhase = curDetect
         stU.queryRadius = qR
         stU.maxVtPairs = maxVt
         stU.maxEePairs = maxEe
