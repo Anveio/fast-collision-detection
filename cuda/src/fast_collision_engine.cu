@@ -120,6 +120,8 @@ public:
     Bvh8Node* d_bvh8FaceNodes = nullptr;
     Bvh8Node* d_bvh8EdgeNodes = nullptr;
     float4*   d_bvh8Pos4 = nullptr;
+    uint32_t* d_bvh8PrevVt = nullptr;
+    uint32_t* d_bvh8PrevEe = nullptr;
     BvhBounds* d_bvh8FaceScratchA = nullptr;
     BvhBounds* d_bvh8FaceScratchB = nullptr;
     BvhBounds* d_bvh8EdgeScratchA = nullptr;
@@ -251,6 +253,8 @@ public:
         d_bvh8FaceNodes = allocZeroDevice<Bvh8Node>(std::max<uint32_t>(1u, fTotalNodes));
         d_bvh8EdgeNodes = allocZeroDevice<Bvh8Node>(std::max<uint32_t>(1u, eTotalNodes));
         d_bvh8Pos4      = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
+        d_bvh8PrevVt    = allocZeroDevice<uint32_t>(std::max<size_t>(1u, static_cast<size_t>(v) * bvhTopK));
+        d_bvh8PrevEe    = allocZeroDevice<uint32_t>(std::max<size_t>(1u, static_cast<size_t>(e) * bvhTopK));
 
         const uint32_t fScratchA = std::max<uint32_t>(1u, (f + 511u) / 512u);
         const uint32_t fScratchB = std::max<uint32_t>(1u, (fScratchA + 511u) / 512u);
@@ -276,6 +280,7 @@ public:
             !d_vtCandA || !d_vtCandB || !d_eeCandA || !d_eeCandB ||
             !d_bvh8FaceVerts || !d_bvh8EdgeVerts || !d_bvh8VertOrder ||
             !d_bvh8FaceNodes || !d_bvh8EdgeNodes || !d_bvh8Pos4 ||
+            !d_bvh8PrevVt || !d_bvh8PrevEe ||
             !d_bvh8FaceScratchA || !d_bvh8FaceScratchB ||
             !d_bvh8EdgeScratchA || !d_bvh8EdgeScratchB ||
             !d_standalonePos || !h_pinnedPos || !d_standaloneVtV || !d_standaloneVtF ||
@@ -309,6 +314,8 @@ public:
         cudaFree(d_bvh8FaceNodes);
         cudaFree(d_bvh8EdgeNodes);
         cudaFree(d_bvh8Pos4);
+        cudaFree(d_bvh8PrevVt);
+        cudaFree(d_bvh8PrevEe);
         cudaFree(d_bvh8FaceScratchA);
         cudaFree(d_bvh8FaceScratchB);
         cudaFree(d_bvh8EdgeScratchA);
@@ -338,6 +345,11 @@ public:
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;
         stepCounter = 0u;
+        if (d_bvh8PrevVt && d_bvh8PrevEe) {
+            cudaMemsetAsync(d_bvh8PrevVt, 0xFF, static_cast<size_t>(mesh.vertexCount) * bvhTopK * sizeof(uint32_t), stream);
+            cudaMemsetAsync(d_bvh8PrevEe, 0xFF, static_cast<size_t>(mesh.edgeCount) * bvhTopK * sizeof(uint32_t), stream);
+            cudaStreamSynchronize(stream);
+        }
     }
 
     int32_t encodeDetect(
@@ -377,6 +389,7 @@ public:
                 d_bvh8FaceScratchA, d_bvh8FaceScratchB,
                 d_bvh8EdgeScratchA, d_bvh8EdgeScratchB,
                 d_counters, d_vtV, d_vtF, d_ee0, d_ee1,
+                d_bvh8PrevVt, d_bvh8PrevEe,
                 targetStream
             );
             return cudaOk(err) ? 1 : -1;
