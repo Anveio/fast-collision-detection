@@ -44,6 +44,7 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 | Hillclimb | `st-knn (hash s=1)` | **3.005 ms** | 99.8% | 99.3% | 99.5% | 98.0% | 0.31x | PASS |
 | Reference | `grid-hash (exact)` | **16.019 ms** | 99.8% | 99.0% | 99.9% | 99.2% | 0.31x | PASS |
 | Reference | `Newton / Warp` (`python/bench_newton_cuda.py`) | **41.843 ms** | exhaustive | exhaustive | — | — | — | REF |
+| Reference | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`, upstream FP64) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
 
 > **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the two active hillclimb targets (**`st-knn`** and **`bvh8`**). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
