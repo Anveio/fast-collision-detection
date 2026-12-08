@@ -315,8 +315,10 @@ public final class FastCollisionEngine {
         let v = mesh.vertexCount
         let f = mesh.faceCount
         let e = mesh.edgeCount
-        // Each VT/EE query emits up to K pairs; size the default buffers so none overflow.
-        let pairsPerQuery = config.backend == .bvh8 ? config.resolvedBvhTopK : 4
+        // Each VT/EE query emits up to K pairs (st-knn: 4, bvh8: resolvedBvhTopK >= 4; grid-hash is exact and stops at the cap).
+        // Size for the larger regardless of the starting backend so a later backend
+        // switch can't overflow; callers read the result via maxVtPairs / maxEePairs.
+        let pairsPerQuery = config.resolvedBvhTopK
         self.maxVtPairs = config.maxVtPairs > 0 ? config.maxVtPairs : max(64, v * pairsPerQuery)
         self.maxEePairs = config.maxEePairs > 0 ? config.maxEePairs : max(64, e * pairsPerQuery)
 

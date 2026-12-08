@@ -16,8 +16,8 @@ extern "C" {
 //
 // All pointer arguments except `det` and `stream` MUST be CUDA device pointers:
 //   d_positions : const float[vertex_count * 3]
-//   d_vt_v/f    : uint32_t[max_vt_pairs]
-//   d_ee_0/1    : uint32_t[max_ee_pairs]
+//   d_vt_v/f    : uint32_t[max_vt]  (max_vt / max_ee from fcd_get_pair_capacity, or your overrides)
+//   d_ee_0/1    : uint32_t[max_ee]
 //   d_counters  : uint32_t[2]  (d_counters[0] = vt_count, d_counters[1] = ee_count)
 //
 // `override_max_vt` / `override_max_ee` == 0 uses the detector's configured capacities.

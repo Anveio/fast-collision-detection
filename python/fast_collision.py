@@ -106,6 +106,9 @@ def _get_lib() -> ctypes.CDLL:
         lib.fcd_reset.argtypes = [ctypes.c_void_p]
         lib.fcd_reset.restype = None
 
+        lib.fcd_get_pair_capacity.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+        lib.fcd_get_pair_capacity.restype = None
+
         lib.fcd_edge_count.argtypes = [ctypes.c_void_p]
         lib.fcd_edge_count.restype = ctypes.c_uint32
 
@@ -166,9 +169,11 @@ class CollisionDetector:
             raise RuntimeError("Failed to initialize FastCollision GPU detector.")
         self._handle = handle
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
-        pairs_per_query = min(16, max(4, 4 * max(1, int(bvh_stride)))) if b_id == 1 else 4
-        self.max_vt_pairs = max_vt_pairs if max_vt_pairs > 0 else max(64, self.vertex_count * pairs_per_query)
-        self.max_ee_pairs = max_ee_pairs if max_ee_pairs > 0 else max(64, self.edge_count * pairs_per_query)
+        # Ask the library how many pairs it may write instead of re-deriving its formula.
+        cap_vt, cap_ee = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        self._lib.fcd_get_pair_capacity(self._handle, ctypes.byref(cap_vt), ctypes.byref(cap_ee))
+        self.max_vt_pairs = int(cap_vt.value)
+        self.max_ee_pairs = int(cap_ee.value)
 
         self._vt_v = np.empty(self.max_vt_pairs, dtype=np.uint32)
         self._vt_f = np.empty(self.max_vt_pairs, dtype=np.uint32)

@@ -184,9 +184,9 @@ public:
         const uint32_t v = mesh.vertexCount;
         const uint32_t f = mesh.faceCount;
         const uint32_t e = mesh.edgeCount;
-        const uint32_t pairsPerQuery = (config.backend == FCD_BACKEND_BVH8)
-            ? static_cast<uint32_t>(bvhTopK)
-            : 4u;
+        // st-knn emits up to 4 pairs per query, bvh8 up to bvhTopK (>= 4). Size for the
+        // larger regardless of the starting backend so fcd_set_backend can't overflow.
+        const uint32_t pairsPerQuery = static_cast<uint32_t>(bvhTopK);
         maxVtPairs = config.max_vt_pairs > 0u ? config.max_vt_pairs : std::max<uint32_t>(64u, v * pairsPerQuery);
         maxEePairs = config.max_ee_pairs > 0u ? config.max_ee_pairs : std::max<uint32_t>(64u, e * pairsPerQuery);
 
@@ -703,6 +703,12 @@ FCD_API void fcd_set_backend(FcdDetector* det, FcdBackend backend) {
 FCD_API void fcd_reset(FcdDetector* det) {
     if (!det || !det->engine) return;
     det->engine->reset();
+}
+
+FCD_API void fcd_get_pair_capacity(const FcdDetector* det, uint32_t* out_max_vt, uint32_t* out_max_ee) {
+    const bool ok = det && det->engine;
+    if (out_max_vt) *out_max_vt = ok ? det->engine->maxVtPairs : 0u;
+    if (out_max_ee) *out_max_ee = ok ? det->engine->maxEePairs : 0u;
 }
 
 FCD_API uint32_t fcd_edge_count(const FcdDetector* det) {
