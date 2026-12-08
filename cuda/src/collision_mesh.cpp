@@ -268,6 +268,9 @@ std::vector<uint32_t> CollisionMesh::buildBvh8Order(
     };
 
     auto quickSelect = [&](size_t loInit, size_t hiInit, size_t k, int axis, bool byComp) {
+        bool hasLowerBound = false;
+        float lowerCoordinate = 0;
+        uint32_t lowerComponent = 0;
         size_t lo = loInit;
         size_t hi = hiInit - 1;
         while (lo < hi) {
@@ -277,17 +280,29 @@ std::vector<uint32_t> CollisionMesh::buildBvh8Order(
             if (keyLess(order[hi], order[mid], axis, byComp)) std::swap(order[mid], order[hi]);
             const uint32_t pivot = order[mid];
             std::swap(order[mid], order[hi]);
+            const Vec3f& point = centroids[pivot];
+            const float coordinate = axis == 0 ? point.x : (axis == 1 ? point.y : point.z);
+            const uint32_t component = byComp ? compIds[pivot] : 0;
             size_t store = lo;
-            for (size_t i = lo; i < hi; ++i) {
-                if (keyLess(order[i], pivot, axis, byComp)) {
-                    std::swap(order[i], order[store]);
-                    ++store;
+            // A previous right split removed every key below its pivot.
+            if (!hasLowerBound || component != lowerComponent || coordinate != lowerCoordinate) {
+                for (size_t i = lo; i < hi; ++i) {
+                    if (keyLess(order[i], pivot, axis, byComp)) {
+                        std::swap(order[i], order[store]);
+                        ++store;
+                    }
                 }
             }
             std::swap(order[store], order[hi]);
             if (store == k) return;
-            if (store < k) lo = store + 1;
-            else hi = store - 1;
+            if (store < k) {
+                hasLowerBound = true;
+                lowerCoordinate = coordinate;
+                lowerComponent = component;
+                lo = store + 1;
+            } else {
+                hi = store - 1;
+            }
         }
     };
 

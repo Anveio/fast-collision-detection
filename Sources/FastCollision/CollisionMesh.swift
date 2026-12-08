@@ -262,6 +262,9 @@ public struct CollisionMesh {
         }
 
         func quickSelect(_ loInit: Int, _ hiInit: Int, _ k: Int, axis: Int, byComp: Bool) {
+            var hasLowerBound = false
+            var lowerCoordinate: Float = 0
+            var lowerComponent: UInt32 = 0
             var lo = loInit
             var hi = hiInit - 1
             while lo < hi {
@@ -271,16 +274,29 @@ public struct CollisionMesh {
                 if keyLess(order[hi], order[mid], axis: axis, byComp: byComp) { order.swapAt(mid, hi) }
                 let pivot = order[mid]
                 order.swapAt(mid, hi)
+                let coordinate = centroids[Int(pivot)][axis]
+                let component = byComp ? compIds[Int(pivot)] : 0
                 var store = lo
-                for i in lo..<hi {
-                    if keyLess(order[i], pivot, axis: axis, byComp: byComp) {
-                        order.swapAt(i, store)
-                        store += 1
+                // After a right split, the remaining range has no key below that pivot.
+                // An equal pivot can keep the original swaps and skip the partition scan.
+                if !hasLowerBound || coordinate != lowerCoordinate || component != lowerComponent {
+                    for i in lo..<hi {
+                        if keyLess(order[i], pivot, axis: axis, byComp: byComp) {
+                            order.swapAt(i, store)
+                            store += 1
+                        }
                     }
                 }
                 order.swapAt(store, hi)
                 if store == k { return }
-                if store < k { lo = store + 1 } else { hi = store - 1 }
+                if store < k {
+                    hasLowerBound = true
+                    lowerCoordinate = coordinate
+                    lowerComponent = component
+                    lo = store + 1
+                } else {
+                    hi = store - 1
+                }
             }
         }
 
