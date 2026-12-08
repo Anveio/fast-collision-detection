@@ -186,7 +186,7 @@ public final class FastCollisionEngine {
     private lazy var bvh8Buffers = Bvh8Buffers(
         device: device, mesh: mesh,
         faceLevels: Int(bvh8FaceU.numLevels), edgeLevels: Int(bvh8EdgeU.numLevels),
-        faceCounts: bvh8FaceLevelCounts, edgeCounts: bvh8EdgeLevelCounts
+        faceCounts: bvh8FaceLevelCounts, edgeCounts: bvh8EdgeLevelCounts, topK: config.resolvedBvhTopK
     )
 
     // GridHash state buffers
@@ -231,10 +231,22 @@ public final class FastCollisionEngine {
         let faceScratchB: MTLBuffer
         let edgeScratchA: MTLBuffer
         let edgeScratchB: MTLBuffer
+        // Previous detection's Top-K ordered slots per VT / EE query (warm start), 0xFFFFFFFF = none.
+        let prevVt: MTLBuffer
+        let prevEe: MTLBuffer
+
+        func resetWarmStart() {
+            memset(prevVt.contents(), 0xFF, prevVt.length)
+            memset(prevEe.contents(), 0xFF, prevEe.length)
+        }
 
         init(device: MTLDevice, mesh: CollisionMesh, faceLevels: Int, edgeLevels: Int,
-             faceCounts: [UInt32], edgeCounts: [UInt32]) {
+             faceCounts: [UInt32], edgeCounts: [UInt32], topK: Int) {
             let v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount
+            prevVt = FastCollisionEngine.makeZeroBuf(device, max(1, v * topK) * 4)
+            prevEe = FastCollisionEngine.makeZeroBuf(device, max(1, e * topK) * 4)
+            memset(prevVt.contents(), 0xFF, prevVt.length)
+            memset(prevEe.contents(), 0xFF, prevEe.length)
             var vertCentroids = [SIMD3<Float>](repeating: .zero, count: v)
             for i in 0..<v {
                 vertCentroids[i] = SIMD3<Float>(mesh.restPositions[i*3], mesh.restPositions[i*3+1], mesh.restPositions[i*3+2])
@@ -491,6 +503,7 @@ public final class FastCollisionEngine {
         memset(bufEeRevA.contents(), 0xFF, e * 4 * 4)
         memset(bufEeRevB.contents(), 0xFF, e * 4 * 4)
         memset(bufBvh8FastFlag.contents(), 0, 16)
+        if config.backend == .bvh8 { bvh8Buffers.resetWarmStart() }
         memset(bufStCflFlag.contents(), 0, 16)
         memset(bufStDoHashFlag.contents(), 0, 16)
         stHashStateMayBeSet = false
@@ -608,6 +621,10 @@ public final class FastCollisionEngine {
             enc.setBuffer(eePair1, offset: 0, index: 13)
             enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
             enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
+            enc.setBuffer(bvh.prevVt, offset: 0, index: 16)
+            enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
+            var warmStart: UInt32 = 1
+            enc.setBytes(&warmStart, length: 4, index: 18)
             enc.dispatchThreadgroups(MTLSize(width: Int(vtTgCount) + eeTgCount, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
 
@@ -684,6 +701,11 @@ public final class FastCollisionEngine {
                 enc.setBuffer(eePair1, offset: 0, index: 13)
                 enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
                 enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
+                // The corrective CFL pass searches at the full radius, as in cuda/src/bvh8.cu.
+                enc.setBuffer(bvh.prevVt, offset: 0, index: 16)
+                enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
+                var noWarmStart: UInt32 = 0
+                enc.setBytes(&noWarmStart, length: 4, index: 18)
                 enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
                                          threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
             }
