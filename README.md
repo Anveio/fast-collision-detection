@@ -28,20 +28,21 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 #### Apple M5 (Metal, `bash scripts/score.sh`)
 | Category | Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **6.965 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (exact, s=1)` | **6.684 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
 | Hillclimb | `bvh8 (amort, s=2)` | **4.819 ms** | 100.0% | 97.8% | 98.8% | 97.5% | 0.53x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **2.162 ms** | 99.5% | 99.2% | 99.1% | 97.7% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **2.537 ms** | 99.7% | 99.3% | 99.5% | 97.9% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **2.465 ms** | 99.9% | 99.5% | 99.8% | 98.2% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **3.215 ms** | 99.9% | 99.5% | 99.8% | 98.3% | 0.31x | PASS |
 | Reference | `grid-hash (exact)` | **20.016 ms** | 99.8% | 99.1% | 99.9% | 99.2% | 0.31x | PASS |
 | Reference | `Metal Hardware RT` (`baselines/metal_rt/`) | **42.280 ms** | exact | exact | — | — | — | REF |
+| Reference | `BVTT Front Tracking` (`baselines/bvtt_front/`, Tang et al. style) | **64.675 ms** | exhaustive | exhaustive | — | — | — | REF |
 
 #### NVIDIA Tesla T4 (CUDA, `bash scripts/score_cuda.sh --device-only`)
 | Category | Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **6.801 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Hillclimb | `bvh8 (amort, s=2)` | **6.551 ms** | 100.0% | 97.8% | 98.8% | 97.5% | 0.53x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **2.480 ms** | 99.6% | 99.2% | 99.2% | 97.8% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **3.005 ms** | 99.8% | 99.3% | 99.5% | 98.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (exact, s=1)` | **6.789 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (amort, s=2)` | **6.457 ms** | 100.0% | 97.8% | 98.8% | 97.5% | 0.53x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **2.946 ms** | 99.9% | 99.5% | 99.8% | 98.2% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **3.549 ms** | 100.0% | 99.6% | 99.9% | 98.4% | 0.31x | PASS |
 | Reference | `grid-hash (exact)` | **16.019 ms** | 99.8% | 99.0% | 99.9% | 99.2% | 0.31x | PASS |
 | Reference | `Newton / Warp` (`python/bench_newton_cuda.py`) | **41.843 ms** | exhaustive | exhaustive | — | — | — | REF |
 | Reference | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`, upstream FP64) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
