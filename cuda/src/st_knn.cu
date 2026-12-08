@@ -321,11 +321,15 @@ __global__ void st_prop_vt_kernel(
                 evalFaceCand(v, p, directNeighbors, rev.w, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
             }
 
-            // 2) Pull one temporal seed from each one-ring vertex neighbor.
+            // Supplement temporal propagation when no spatial hash is queried.
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
                 if (nbr0[k] != INVALID_ID) {
                     evalFaceCand(v, p, directNeighbors, nbr0[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    if (effDoHash == 0u) {
+                        const uint32_t second = __ldg(vtCandIn + graphNeighbors[k] * CAND_STRIDE + 1u);
+                        evalFaceCand(v, p, directNeighbors, second, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    }
                 }
             }
 

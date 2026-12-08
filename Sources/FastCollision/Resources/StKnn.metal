@@ -395,10 +395,14 @@ kernel void st_prop_vt(
                 evalFaceCand(v, p, ring, rev.w, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
             }
 
-            // 2) Pull one temporal seed from each propagation neighbor.
+            // Supplement temporal propagation when no spatial hash is queried.
             for (uint k = 0u; k < 6u; k++) {
                 if (nbr0[k] != INVALID_ID) {
                     evalFaceCand(v, p, ring, nbr0[k], pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    if (effDoHash == 0u) {
+                        const uint second = vtCandIn[vertGraph8[gBase + k] * CAND_STRIDE + 1u];
+                        evalFaceCand(v, p, ring, second, pos, faces, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    }
                 }
             }
 
