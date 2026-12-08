@@ -238,9 +238,18 @@ public:
         }
         const auto edgeOrder = CollisionMesh::buildBvh8Order(edgeCentroids, edgeComps, static_cast<int>(bvh8EdgeU.numLevels));
         std::vector<uint4> edgeVerts(e);
+        std::vector<uint32_t> slotForEdge(e);
         for (uint32_t k = 0; k < e; ++k) {
             const uint32_t eid = edgeOrder[k];
+            slotForEdge[eid] = k;
             edgeVerts[k] = make_uint4(mesh.edges[eid * 2 + 0], mesh.edges[eid * 2 + 1], eid, 0u);
+        }
+        // Earliest BVH slot containing a higher mesh edge ID (same layout as Metal).
+        uint32_t firstCandidate = e;
+        for (auto it = slotForEdge.rbegin(); it != slotForEdge.rend(); ++it) {
+            const uint32_t slot = *it;
+            edgeVerts[slot].w = firstCandidate;
+            firstCandidate = std::min(firstCandidate, slot);
         }
         const int vOrderLevels = std::max(1, static_cast<int>(std::ceil(std::log(static_cast<double>(std::max<uint32_t>(1u, (v + 7u) / 8u))) / std::log(8.0))) + 1);
         const auto vertOrder = CollisionMesh::buildBvh8Order(vertCentroids, mesh.compIds, vOrderLevels);

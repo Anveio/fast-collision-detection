@@ -428,7 +428,8 @@ __global__ void bvh8_query_both_kernel(
     const uint32_t lid = threadIdx.x;
     const uint32_t tgSize = blockDim.x;
 
-    uint32_t stack[32];
+    // An eight-level BVH8 can leave seven pending siblings at each internal level.
+    uint32_t stack[7 * (8 - 1)];
     uint32_t topId[TOP_K];
     float topD2[TOP_K];
     uint32_t topCnt = 0u;
@@ -561,6 +562,7 @@ __global__ void bvh8_query_both_kernel(
         const float4 p14 = active ? __ldg(pos4 + u1) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         const float3 p0 = make_float3(p04.x, p04.y, p04.z);
         const float3 p1 = make_float3(p14.x, p14.y, p14.z);
+        const uint32_t firstCandidate = ev.w;
         const float3 d1 = f3_sub(p1, p0);
         const float aLen2 = f3_dot(d1, d1);
         const float invA = 1.0f / fmaxf(aLen2, 1.0e-12f);
@@ -586,8 +588,8 @@ __global__ void bvh8_query_both_kernel(
 
             if (curLvl == 0u) {
                 const uint32_t pBase = curIdx << 3u;
-                if (qIdx >= pBase) {
-                    const uint32_t skip = min(8u, qIdx - pBase + 1u);
+                if (firstCandidate > pBase) {
+                    const uint32_t skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
                 }
                 if (mask != 0u) {
@@ -600,6 +602,8 @@ __global__ void bvh8_query_both_kernel(
                         const uint32_t c = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
                         mask &= (mask - 1u);
                         const uint4 ov = __ldg(edgeVertsOrdered + pBase + c);
+                        // Rank contacts for the lower mesh edge ID, independent of BVH order.
+                        if (ov.z <= origE) continue;
                         const uint32_t v0 = ov.x, v1 = ov.y;
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                         if (!adjLoaded) {
@@ -646,7 +650,7 @@ __global__ void bvh8_query_both_kernel(
                 }
             } else {
                 const uint32_t cBase = curIdx << 3u;
-                const uint32_t minChild = (qIdx + 1u) >> (3u * curLvl);
+                const uint32_t minChild = firstCandidate >> (3u * curLvl);
                 if (minChild > cBase) {
                     const uint32_t skip = min(8u, minChild - cBase);
                     mask &= (0xFFu << skip);
