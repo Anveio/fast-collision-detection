@@ -238,7 +238,7 @@ def bench_newton_scene(name, rest_pos, faces, qr, steps, make_frame, mode="refit
         wp.record_event(ev_end)
         wp.synchronize()
 
-        total_ms = wp.get_elapsed_time(ev_start, ev_end)
+        total_ms = wp.get_event_elapsed_time(ev_start, ev_end)
         run_avgs.append(total_ms / float(steps - 5))
         if run_idx == 0:
             last_vt = int(det.vertex_colliding_triangles_count.numpy().sum())
