@@ -1,4 +1,4 @@
-"""Python + NumPy bindings for FastCollision (st-knn & bvh8 on Apple Metal and NVIDIA CUDA)."""
+"""Python + NumPy bindings for FastCollision (st-knn, bvh8 & grid-hash on Apple Metal and NVIDIA CUDA)."""
 
 from __future__ import annotations
 import ctypes
@@ -33,6 +33,8 @@ BACKEND_MAP = {
     "st_knn": 0,
     "bvh8": 1,
     "bvh": 1,
+    "grid-hash": 2,
+    "grid_hash": 2,
 }
 
 
@@ -132,7 +134,7 @@ class CollisionDetector:
         self,
         rest_positions: np.ndarray,
         faces: np.ndarray,
-        backend: Literal["st-knn", "bvh8"] = "st-knn",
+        backend: Literal["st-knn", "bvh8", "grid-hash"] = "st-knn",
         query_radius: float = 0.0075,
         hash_stride: int = 2,
         bvh_stride: int = 1,
