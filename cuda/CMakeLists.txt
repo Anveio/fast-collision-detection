@@ -1,4 +1,39 @@
 cmake_minimum_required(VERSION 3.18)
+
+# Default GPU architecture. This must run before project(): enabling CUDA there
+# fills CMAKE_CUDA_ARCHITECTURES with nvcc's own default (sm_52 on CUDA 12),
+# which lacks the half-precision intrinsics bvh8.cu uses (__hfma2 needs sm_53+).
+# -DCMAKE_CUDA_ARCHITECTURES=... or the CUDAARCHS environment variable still win.
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+        set(CMAKE_CUDA_ARCHITECTURES native)
+    else()
+        # "native" needs CMake 3.24; ask the driver for the installed GPUs instead.
+        find_program(FCD_NVIDIA_SMI nvidia-smi)
+        set(_fcd_caps "")
+        if(FCD_NVIDIA_SMI)
+            execute_process(
+                COMMAND ${FCD_NVIDIA_SMI} --query-gpu=compute_cap --format=csv,noheader
+                OUTPUT_VARIABLE _fcd_caps RESULT_VARIABLE _fcd_rc
+                OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+            if(NOT _fcd_rc EQUAL 0 OR NOT _fcd_caps MATCHES "^[0-9]+\\.[0-9]+")
+                set(_fcd_caps "")
+            endif()
+        endif()
+        if(_fcd_caps)
+            string(REPLACE "." "" _fcd_caps "${_fcd_caps}")
+            string(REGEX REPLACE "[\r\n]+" ";" _fcd_caps "${_fcd_caps}")
+            list(REMOVE_DUPLICATES _fcd_caps)
+            set(CMAKE_CUDA_ARCHITECTURES ${_fcd_caps})
+        else()
+            # No GPU visible (e.g. a build machine): Turing through Hopper, plus
+            # compute_90 PTX so newer GPUs can JIT.
+            set(CMAKE_CUDA_ARCHITECTURES 75 80 86 89 90)
+        endif()
+    endif()
+    message(STATUS "FastCollisionCUDA: CMAKE_CUDA_ARCHITECTURES defaulted to ${CMAKE_CUDA_ARCHITECTURES}")
+endif()
+
 project(FastCollisionCUDA LANGUAGES CXX CUDA)
 
 find_package(CUDAToolkit REQUIRED)
@@ -7,10 +42,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES native)
-endif()
 
 add_library(FastCollisionCUDA SHARED
     src/collision_mesh.cpp
