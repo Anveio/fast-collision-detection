@@ -23,6 +23,7 @@ public struct CollisionConfig {
     /// BVH8: nearest candidates kept per query (0 = auto: 4 * bvhStride, capped at 16).
     /// Amortized steps reuse the last pair list, so it has to hold the contacts that
     /// become nearest before the next detection, not just the current nearest 4.
+    /// Resolved when the engine is created: later changes to either field keep that Top-K.
     public var bvhTopK: Int
 
     /// Resolved BVH8 top-K (4...16).
@@ -138,6 +139,10 @@ public final class FastCollisionEngine {
     public let maxEePairs: Int
 
     private let pipelines: CollisionPipelines
+    /// BVH8 kernels for a `bvhStride` moved across 1 after init: only the swept refit writes the
+    /// extrapolated positions that amortized queries read. Top-K stays the one the buffers hold.
+    private lazy var otherSweepPipelines = try! CollisionPipelines.load(
+        device: device, topK: pipelines.topK, swept: !pipelines.swept)
 
     // Static topology buffers
     private let bufFaces: MTLBuffer
@@ -186,7 +191,7 @@ public final class FastCollisionEngine {
     private lazy var bvh8Buffers = Bvh8Buffers(
         device: device, mesh: mesh,
         faceLevels: Int(bvh8FaceU.numLevels), edgeLevels: Int(bvh8EdgeU.numLevels),
-        faceCounts: bvh8FaceLevelCounts, edgeCounts: bvh8EdgeLevelCounts, topK: config.resolvedBvhTopK
+        faceCounts: bvh8FaceLevelCounts, edgeCounts: bvh8EdgeLevelCounts, topK: pipelines.topK
     )
 
     // GridHash state buffers
@@ -548,6 +553,8 @@ public final class FastCollisionEngine {
             let curPos4 = ping ? bvh.pos4A : bvh.pos4B
             let prevPos4 = ping ? bvh.pos4B : bvh.pos4A
             let predictScale: Float = (stride > 1 && curDetect > 0) ? (0.5 * Float(stride - 1) / Float(stride)) : 0.0
+            // The live stride picks the refit variant; it may have changed since init.
+            let pipelines = (stride > 1) == self.pipelines.swept ? self.pipelines : otherSweepPipelines
 
             bvh8FaceU.queryRadius = qR; bvh8FaceU.queryRadiusSq = qR * qR; bvh8FaceU.predictScale = predictScale; bvh8FaceU.maxPairs = maxVt
             bvh8EdgeU.queryRadius = qR; bvh8EdgeU.queryRadiusSq = qR * qR; bvh8EdgeU.predictScale = predictScale; bvh8EdgeU.maxPairs = maxEe
