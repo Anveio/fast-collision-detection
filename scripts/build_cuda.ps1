@@ -57,7 +57,7 @@ if ($VcVars) {
     $CmdParts += "call `"$VcVars`" >nul"
 }
 $CmdParts += "cd /d `"$Root`""
-$CmdParts += "nvcc -std=c++17 -O3 --use_fast_math $GencodeArgs --cudart shared -allow-unsupported-compiler -Xcompiler `"/O2 /MD /EHsc`" -Xlinker `"/DEF:cuda/src/fast_collision_cuda.def`" -Iinclude -Icuda/include -Icuda/src -shared cuda/src/collision_mesh.cpp cuda/src/st_knn.cu cuda/src/bvh8.cu cuda/src/grid_hash.cu cuda/src/fast_collision_engine.cu -o `"$DllPath`""
+$CmdParts += "nvcc -std=c++17 -O3 --use_fast_math $GencodeArgs --cudart shared -allow-unsupported-compiler -Xcompiler `"/O2 /MD /EHsc`" -Xlinker `"/DEF:cuda/src/fast_collision_cuda.def`" -Iinclude -Icuda/include -Icuda/src -shared cuda/src/collision_mesh.cpp cuda/src/st_knn.cu cuda/src/bvh8.cu cuda/src/grid_hash.cu cuda/src/meshlet_knn.cu cuda/src/fast_collision_engine.cu -o `"$DllPath`""
 $CmdParts += "nvcc -std=c++17 -O3 --cudart shared -Wno-deprecated-gpu-targets -allow-unsupported-compiler -Xcompiler `"/O2 /MD /EHsc`" -Iinclude -Icuda/include -Icuda/src -Icuda/bench cuda/bench/main.cpp cuda/src/collision_mesh.cpp `"$LibPath`" -o `"$ExePath`""
 
 $FullCmd = ($CmdParts -join " && ")
