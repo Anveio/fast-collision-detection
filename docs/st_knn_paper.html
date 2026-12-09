@@ -183,13 +183,13 @@
   <div class="canvas">
     <div class="paper-header">
       <h1 class="paper-title">ST-kNN: Spatio-Temporal Top-K Collision Detection for Deformable Meshes</h1>
-      <p class="paper-sub">Minimal Reference Note &amp; Metal Implementation (<span class="mono">fast-collision-detection</span>)</p>
+      <p class="paper-sub">Minimal Reference Note &amp; Metal / CUDA Implementation (<span class="mono">fast-collision-detection</span>)</p>
     </div>
 
     <div class="abstract">
       <strong>Motivation.</strong>
       Real-time cloth and thin-shell solvers run multiple small substeps per frame (e.g., 5 substeps at 60 Hz, &Delta;<em>t</em> = 1/300 s), yet standard broad-phase structures (BVH, LBVH, exact spatial hashes) discard all state and solve a full global spatial search from scratch on every substep.
-      Because mesh motion between substeps is continuous and bounded, exact single-frame 100% recall is unnecessary for penetration-free physics: a fixed-budget <em>spatio-temporal top-K</em> filter that carries persistent nearest candidates across time, propagates discoveries along mesh topology, samples space via a face-only lossy rotating hash, and derives edge&ndash;edge candidates directly from endpoint VT faces achieves <strong>O(1) bounded work per primitive</strong>, hits <strong>96.3% VT / 90.0% EE critical recall</strong>, and outperforms an 8-wide FP16 GPU BVH8 by <strong>2.13&times;</strong> across our 5-scene benchmark on Apple M5.
+      Because mesh motion between substeps is continuous and bounded, exact single-frame 100% recall is unnecessary for penetration-free physics: a fixed-budget <em>spatio-temporal top-K</em> filter that carries persistent nearest candidates across time, propagates discoveries along mesh topology, samples space via a face-only lossy rotating hash with GPU CFL self-healing, and derives edge&ndash;edge candidates from endpoint VT faces plus owner-side interior probes achieves <strong>O(1) bounded work per primitive</strong>, hits <strong>99.8% VT / 99.5&ndash;99.6% EE critical recall</strong> across our 12-scene Suite v3 benchmark, and runs <strong>1.6&times;&ndash;2.0&times; faster</strong> than a warm-started 8-wide FP16 GPU BVH8 on Apple M5 and NVIDIA Tesla T4 (and <strong>7&times;&ndash;65&times; faster</strong> than uniform-grid, hardware-RT, BVTT-front, and LBVH baselines).
     </div>
 
     <h2>1. General Formulation</h2>
@@ -467,7 +467,81 @@
       <strong>(c)</strong> Ranked hits within radius <span class="math">r</span> are emitted as active contacts and shared with neighbors on substep <em>t</em>+1.
     </p>
 
-    <h2>3. Concrete Metal Instantiation (<span class="mono">StKnn.metal</span>)</h2>
+    <h2>3. Topological Convergence &amp; Discovery-Latency Model</h2>
+    <p>
+      Rather than treating spatio-temporal propagation as an opaque heuristic, we can characterize its discovery latency in terms of three local mesh-and-motion invariants:
+      the maximum 1-ring neighborhood degree <em>&Delta;</em> (<em>&Delta;</em> = 6 on regular grids, <em>&Delta;</em> &le; 8 on unstructured meshes),
+      the edge-to-diameter scale ratio <em>&rho;</em> = &ell;<sub>max</sub> / (2<em>r</em>) (&rho; &le; 1 on fine uniform cloth, &rho; &gt; 1 on coarse-on-fine contacts),
+      and the per-substep normalized displacement <em>&delta;</em> = max<sub><em>v</em></sub> &Vert;&Delta;<strong>x</strong><sub><em>v</em></sub>&Vert; / <em>r</em>.
+      Under a fixed per-step expansion window <em>w</em> = 4, hash stride <em>s</em>, and GPU CFL rebuild threshold <em>&delta;</em><sub>CFL</sub>, the worst-case discovery latency <em>&tau;</em> (in substeps) for a newly entering contact pair is bounded by:
+    </p>
+
+    <div class="eq-box">
+      <div class="eq-row">
+        <div>
+          <em>&tau;</em>(<em>&Delta;</em>, <em>&rho;</em>, <em>s</em>) &nbsp;&le;&nbsp;
+          <em>s</em><sub>eff</sub>(<em>&delta;</em>)
+          &nbsp;+&nbsp;
+          max&thinsp;&lpar;&lceil;<em>&Delta;</em> / <em>w</em>&rceil;,&; <strong>1</strong><sub><em>&rho;</em> &gt; 1</sub> &middot; 2&rpar;
+          &nbsp;+&nbsp; 1
+        </div>
+        <span class="eq-num">(3)</span>
+      </div>
+    </div>
+
+    <p>
+      Here <em>s</em><sub>eff</sub>(<em>&delta;</em>) = 0 when the GPU CFL check triggers an immediate hash rebuild (<em>&delta;</em> &gt; <em>&delta;</em><sub>CFL</sub>) and <em>s</em><sub>eff</sub>(<em>&delta;</em>) &le; <em>s</em> otherwise;
+      &lceil;<em>&Delta;</em> / <em>w</em>&rceil; is the number of substeps for periodic probe rotation to sweep all <em>&Delta;</em> target neighbors;
+      the <strong>1</strong><sub><em>&rho;</em> &gt; 1</sub> &middot; 2 term reflects owner-side midpoint (step 0) and quarter-point (step 1) probing for long edges (covering <em>&rho;</em> &le; 4);
+      and the final +1 accounts for bidirectional reverse-neighbor symmetrization <em>R</em><sub><em>t</em>&minus;1</sub>.
+      For typical cloth meshes (<em>&Delta;</em> &le; 8, <em>&rho;</em> &le; 4, <em>w</em> = 4, <em>s</em> = 2), Eq.&nbsp;(3) predicts saturation within 1&ndash;3 substeps&mdash;matching the measured 3-substep recall of <strong>99.8% VT / 99.5&ndash;99.6% EE</strong>.
+    </p>
+
+    <table class="impl">
+      <thead>
+        <tr>
+          <th>Topological Failure Mode</th>
+          <th>Algorithmic Mechanism</th>
+          <th>Theoretical Effect</th>
+          <th>Measured Suite v3 Gain</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Degree blind spots</strong> (<em>&Delta;</em> &gt; <em>w</em> = 4)</td>
+          <td>Periodic 4-slot adjacency &amp; secondary-seed rotation + pure 8-entry <span class="mono">vertAdj8</span> crease guard</td>
+          <td>Converts permanent (<em>d</em>&minus;<em>w</em>)/<em>d</em> blind fraction into &le;&lceil;<em>&Delta;</em>/<em>w</em>&rceil; = 2-step latency at zero extra distance tests</td>
+          <td>32K Shear EE Top-4 <strong>94.6% &rarr; 98.2%</strong>; 12K Sleeve EE Top-4 <strong>84.4% &rarr; 94.4%</strong> (M5) / <strong>95.0%</strong> (T4)</td>
+        </tr>
+        <tr>
+          <td><strong>Interior edge crossings</strong> (<em>&rho;</em> &gt; 1)</td>
+          <td>Owner-side midpoint + post-build quarter-point hash probing for long or full-list edges</td>
+          <td>Shrinks uncovered interior segment (<em>&rho;</em>&minus;1)&middot;2<em>r</em> by 4&times;, covering <em>&rho;</em> &le; 4 within 2 steps</td>
+          <td>Coarse-on-Fine EE Crit <strong>95.3% &rarr; 98.2%</strong>; 12-scene Avg EE Crit <strong>98.8% &rarr; 99.5&ndash;99.6%</strong></td>
+        </tr>
+        <tr>
+          <td><strong>Asymmetric visibility</strong> (tight folds, coarse-to-fine)</td>
+          <td>Diversity-preserving bidirectional reverse-neighbor feedback <em>R</em><sub><em>t</em>&minus;1</sub></td>
+          <td>Restores symmetry (<em>v</em> &rarr; <em>f</em> &rArr; <em>f</em> &rarr; <em>v</em>) within +1 substep</td>
+          <td>32K Fold VT Top-4 <strong>96.1% &rarr; 99.6%</strong></td>
+        </tr>
+        <tr>
+          <td><strong>Inter-hash motion</strong> (<em>&delta;</em> &gt; <em>&delta;</em><sub>CFL</sub> or <em>S</em><sub><em>t</em></sub> = &empty;)</td>
+          <td>GPU CFL-triggered hash refresh + hash-free runner-up VT neighbor pull</td>
+          <td>Caps cold-start displacement latency without raising stride-2 steady-state cost</td>
+          <td>8K Fast Flick VT/EE <strong>75% &rarr; 100%</strong>; irregular-mesh VT Top-4 <strong>+0.1&ndash;0.2%</strong></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p style="margin-top: 10px;">
+      <strong>Predicted Failure Boundary.</strong>
+      Equation&nbsp;(3) also predicts exactly when fixed-budget ST-kNN recall should degrade:
+      high-valence topological poles with <em>&Delta;</em> &gg; 8 (where the 8-entry adjacency table truncates) or extreme aspect-ratio sliver edges with <em>&rho;</em> &gt; 4 (where interior crossings fall between quarter-point probes).
+      Both regimes can be detected statically from rest topology at setup time.
+    </p>
+
+    <h2>4. Concrete Metal &amp; CUDA Instantiation (<span class="mono">StKnn.metal</span> / <span class="mono">st_knn.cu</span>)</h2>
     <table class="impl">
       <thead>
         <tr>
@@ -499,18 +573,18 @@
         </tr>
         <tr>
           <td><strong>Target adjacency</strong></td>
-          <td>Expand <span class="mono">faceAdj4</span> (3 faces) around closest face <span class="mono">bestF0</span> / <span class="mono">edgeAdj8</span> (4 edges) around <span class="mono">bestE0</span></td>
+          <td>Expand <span class="mono">faceAdj4</span> (full 4-seed frontier) around <span class="mono">bestF0</span> / rotating 4-slot window across <span class="mono">edgeAdj8</span> around <span class="mono">bestE0</span></td>
           <td>Every substep</td>
         </tr>
         <tr>
           <td><strong>1-ring exclusion</strong></td>
-          <td>Zero-bandwidth <span class="mono">ring6</span> check with <span class="mono">2.4 mm</span> crease guard so sharp self-folds still collide; canonical EE (<span class="mono">e &lt; other</span>)</td>
+          <td>Pure 8-entry <span class="mono">vertAdj8</span> check with lazy <span class="mono">2.4 mm</span> crease guard so sharp self-folds still collide; canonical EE (<span class="mono">e &lt; other</span>) + local-frame FP32 subtraction</td>
           <td>Inlined in distance evaluator</td>
         </tr>
         <tr class="sum">
-          <td>Apple M5 Performance (5-Scene Sum)</td>
-          <td><strong>ST-kNN (<span class="mono">s=2</span>):</strong> <span class="mono">1.407 ms</span> (96.3% VT / 90.0% EE crit, <strong>PASS</strong>) &nbsp;|&nbsp; <strong>32K Shear:</strong> <span class="mono">0.647 ms</span> (95.0% VT / 94.0% EE)</td>
-          <td><strong>2.13&times; faster</strong> than exact 8-wide FP16 GPU BVH8 (<span class="mono">2.996 ms</span>)</td>
+          <td>Suite v3 Performance (12-Scene Sum)</td>
+          <td><strong>ST-kNN (<span class="mono">s=2</span>):</strong> M5 <span class="mono">4.428 ms</span> (99.8% VT / 99.5% EE crit, 99.6% / 98.1% Top-4) &nbsp;|&nbsp; T4 <span class="mono">4.604 ms</span> (99.8% VT / 99.6% EE crit, 99.7% / 98.2% Top-4)</td>
+          <td><strong>1.6&times;&ndash;2.0&times; faster</strong> than warm-started exact BVH8 (M5 <span class="mono">6.957 ms</span>, T4 <span class="mono">8.875 ms</span>)</td>
         </tr>
       </tbody>
     </table>
