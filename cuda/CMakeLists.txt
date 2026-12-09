@@ -61,6 +61,7 @@ target_include_directories(FastCollisionCUDA PUBLIC
 target_include_directories(FastCollisionCUDA PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../core/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../core/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FastCollision/Resources
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_compile_options(FastCollisionCUDA PRIVATE

@@ -24,7 +24,7 @@ echo "Building CUDA backend (${ARCH_FLAG}) -> ${OUT_DIR} ..."
 
 nvcc -std=c++17 -O3 --use_fast_math ${ARCH_FLAG} \
     --cudart shared -Xcompiler -fPIC,-fvisibility=hidden \
-    -Iinclude -Icuda/include -Icore/include -Icore/src -Icuda/src \
+    -Iinclude -Icuda/include -Icore/include -Icore/src -ISources/FastCollision/Resources -Icuda/src \
     -shared \
     core/src/collision_mesh.cpp \
     core/src/fcd_core.cpp \
