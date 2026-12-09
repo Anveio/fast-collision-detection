@@ -706,10 +706,16 @@ kernel void st_prop_ee(
             if (freshProbe || reuseProbe) {
                 float invC = reuseProbe ? as_type<float>(doHashFlag[2]) : u.invHashCell;
                 uint probes = reuseProbe ? 2u : 1u;
+                // An edge with a free Top-4 slot rotates through the 2x2x2 cells nearest its midpoint,
+                // one per hash step: a partner filed in a neighbouring cell is never in the midpoint cell.
+                bool rotProbe = freshProbe && openSlot;
+                uint rot = ((u.detectCount * 2654435761u) >> 29) ^ (e & 7u);
+                float3 rotOff = float3(float(rot & 1u), float((rot >> 1) & 1u), float(rot >> 2)) - 0.5f;
                 uint lastBucket = INVALID_ID;
                 for (uint j = 0u; j < probes; j++) {
                     float3 cellPos = reuseProbe ? (p0 + (0.25f + 0.5f * float(j)) * d1) * invC
                                                 : (p0 + p1) * (0.5f * invC);
+                    if (rotProbe) cellPos += rotOff;
                     uint h = hashCell3(int3(floor(cellPos)), u.hashMask);
                     if (h == lastBucket) continue;
                     lastBucket = h;
