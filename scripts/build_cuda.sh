@@ -30,6 +30,7 @@ nvcc -std=c++17 -O3 --use_fast_math ${ARCH_FLAG} \
     cuda/src/st_knn.cu \
     cuda/src/bvh8.cu \
     cuda/src/grid_hash.cu \
+    cuda/src/meshlet_knn.cu \
     cuda/src/fast_collision_engine.cu \
     -o "${OUT_DIR}/libFastCollisionCUDA.so"
 
