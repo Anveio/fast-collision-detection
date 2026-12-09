@@ -470,10 +470,21 @@ __device__ __forceinline__ void bvh8ClearWarmSlots(uint32_t& mask, uint32_t pBas
 }
 
 // ---------- Kernel 3: Fused 8-wide FP16 BVH8 VT + EE Traversal ----------
+// Dynamic levelOffset indexing takes the address of these read-only parameters.
+// Keep them in grid parameter storage instead of making a per-thread local copy.
+// __grid_constant__ requires CUDA 11.7+ and compute capability 7.0+.
+#if defined(__CUDACC_VER_MAJOR__) && \
+    ((__CUDACC_VER_MAJOR__ > 11) || (__CUDACC_VER_MAJOR__ == 11 && __CUDACC_VER_MINOR__ >= 7)) && \
+    (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700)
+#define FCD_BVH_GRID_CONSTANT __grid_constant__
+#else
+#define FCD_BVH_GRID_CONSTANT
+#endif
+
 template <int TOP_K>
 __global__ void bvh8_query_both_kernel(
-    Bvh8CudaParams faceU,
-    Bvh8CudaParams edgeU,
+    FCD_BVH_GRID_CONSTANT const Bvh8CudaParams faceU,
+    FCD_BVH_GRID_CONSTANT const Bvh8CudaParams edgeU,
     uint32_t vtTgCount,
     const float4* __restrict__ pos4,
     const uint32_t* __restrict__ vertOrder,
@@ -871,6 +882,8 @@ __global__ void bvh8_query_both_kernel(
         }
     }
 }
+
+#undef FCD_BVH_GRID_CONSTANT
 
 __global__ void bvh8_clear_fast_flag_kernel(uint32_t* __restrict__ fastFlag) {
     if (fastFlag) *fastFlag = 0u;
