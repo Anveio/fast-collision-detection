@@ -619,13 +619,68 @@ static std::string jsonEscape(const std::string& s) {
     for (char c : s) {
         if (c == '\\') out += "\\\\";
         else if (c == '"') out += "\\\"";
-        else out += c;
+        else if (static_cast<unsigned char>(c) < 0x20) {
+            char escaped[7];
+            std::snprintf(escaped, sizeof(escaped), "\\u%04x", static_cast<unsigned int>(c));
+            out += escaped;
+        } else out += c;
     }
     return out;
 }
 
+// Benchmark interchange format v1 (little-endian; u32 indices/counts, IEEE floats).
+// FCD-FRM1: u32 scene count, then for each scene: u32 name length, name bytes,
+// u32 vertex/face/edge/step counts, f32 radius, f32 rest xyz triples,
+// u32 face triples, u32 edge endpoint pairs in CollisionMesh order, f32 frame
+// xyz triples (all vertices per step). No padding or terminators.
+// FCD-PR01: in the same scene and step order, each step has VT (vertex, face)
+// then EE (edge, edge), each as u32 count, count u32 first indices, count u32
+// second indices. Both formats start with the listed eight ASCII magic bytes.
+// Each scene ends with its timing as f64 median milliseconds per step.
+static bool exportFrames(const std::string& path, const std::vector<Scenario>& scenarios) {
+    std::ofstream out(path, std::ios::binary);
+    out.write("FCD-FRM1", 8);
+    auto write = [&out](const auto* data, size_t count) {
+        out.write(reinterpret_cast<const char*>(data), count * sizeof(*data));
+    };
+    const uint32_t sceneCount = static_cast<uint32_t>(scenarios.size());
+    write(&sceneCount, 1);
+    for (const auto& sc : scenarios) {
+        const uint32_t vCount = static_cast<uint32_t>(sc.restPos.size() / 3);
+        const uint32_t fCount = static_cast<uint32_t>(sc.faces.size() / 3);
+        const fcd::CollisionMesh mesh(sc.restPos.data(), vCount, sc.faces.data(), fCount);
+        const uint32_t nameSize = static_cast<uint32_t>(sc.name.size());
+        const uint32_t counts[]{vCount, fCount, mesh.edgeCount, static_cast<uint32_t>(sc.steps)};
+        write(&nameSize, 1);
+        write(sc.name.data(), sc.name.size());
+        write(counts, 4);
+        write(&sc.queryRadius, 1);
+        write(sc.restPos.data(), sc.restPos.size());
+        write(sc.faces.data(), sc.faces.size());
+        write(mesh.edges.data(), mesh.edges.size());
+        for (int step = 0; step < sc.steps; ++step) {
+            const auto frame = sc.makeFrame(step);
+            write(frame.data(), frame.size());
+        }
+    }
+    out.close();
+    return static_cast<bool>(out);
+}
+
+static bool readPairs(std::istream& in, std::streamoff end, uint32_t& count,
+                      std::vector<uint32_t>& first, std::vector<uint32_t>& second) {
+    if (!in.read(reinterpret_cast<char*>(&count), sizeof(count))) return false;
+    const auto bytes = static_cast<std::streamoff>(count) * static_cast<std::streamoff>(sizeof(uint32_t));
+    if (end - in.tellg() < 2 * bytes) return false;
+    first.resize(count);
+    second.resize(count);
+    if (!count) return true;
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(first.data()), bytes)
+                               .read(reinterpret_cast<char*>(second.data()), bytes));
+}
+
 int main(int argc, char** argv) {
-    std::string jsonOutPath;
+    std::string jsonOutPath, framesPath, pairsPath, externalLabel = "external";
     int deviceId = -1;
     bool deviceOnly = false;
     for (int i = 1; i < argc; ++i) {
@@ -635,34 +690,70 @@ int main(int argc, char** argv) {
             deviceId = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--device-only") == 0) {
             deviceOnly = true;
+        } else if (std::strcmp(argv[i], "--export-frames") == 0 ||
+                   std::strcmp(argv[i], "--score-pairs") == 0 ||
+                   std::strcmp(argv[i], "--label") == 0) {
+            const std::string option = argv[i];
+            if (i + 1 == argc || std::strncmp(argv[i + 1], "--", 2) == 0) {
+                std::fprintf(stderr, "ERROR: Missing value for %s.\n", option.c_str());
+                return 2;
+            }
+            if (option == "--export-frames") framesPath = argv[++i];
+            else if (option == "--score-pairs") pairsPath = argv[++i];
+            else externalLabel = argv[++i];
         }
     }
 
-    if (deviceId >= 0) {
-        if (fcd_cuda_set_device(deviceId) != 0) {
-            std::fprintf(stderr, "ERROR: Failed to select CUDA device %d.\n", deviceId);
+    if (!framesPath.empty()) {
+        if (!pairsPath.empty() || !exportFrames(framesPath, makeScenarios())) {
+            std::fprintf(stderr, "ERROR: Frame export failed.\n");
+            return 2;
+        }
+        return 0;
+    }
+
+    const bool external = !pairsPath.empty();
+    std::ifstream pairInput;
+    std::streamoff pairEnd = 0;
+    char devName[256] = "Unknown CUDA GPU";
+    if (external) {
+        pairInput.open(pairsPath, std::ios::binary | std::ios::ate);
+        pairEnd = pairInput.tellg();
+        pairInput.seekg(0);
+        char magic[8];
+        if (!pairInput.read(magic, sizeof(magic)) || std::memcmp(magic, "FCD-PR01", 8) != 0) {
+            std::fprintf(stderr, "ERROR: Invalid pair stream header.\n");
+            return 2;
+        }
+        std::strcpy(devName, "External detector");
+    } else {
+        if (deviceId >= 0) {
+            if (fcd_cuda_set_device(deviceId) != 0) {
+                std::fprintf(stderr, "ERROR: Failed to select CUDA device %d.\n", deviceId);
+                return 2;
+            }
+        }
+
+        if (fcd_cuda_device_name(devName, sizeof(devName)) != 0) {
+            std::fprintf(stderr, "ERROR: No CUDA device available.\n");
             return 2;
         }
     }
 
-    char devName[256] = "Unknown CUDA GPU";
-    if (fcd_cuda_device_name(devName, sizeof(devName)) != 0) {
-        std::fprintf(stderr, "ERROR: No CUDA device available.\n");
-        return 2;
-    }
-
     std::printf("# FastCollision CUDA Benchmark Scoreboard (`%s`%s)\n",
-                devName, deviceOnly ? ", zero-copy device stream" : "");
-    std::printf("Independent frozen CPU spatial-hash oracle | Warmup + Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n\n");
+                devName, (deviceOnly && !external) ? ", zero-copy device stream" : "");
+    if (external) std::printf("Independent frozen CPU spatial-hash oracle | External timing | 3-substep temporal recall | VT + EE\n\n");
+    else std::printf("Independent frozen CPU spatial-hash oracle | Warmup + Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n\n");
 
     const auto scenarios = makeScenarios();
-    const std::vector<AlgoSpec> algoSpecs = {
+    std::vector<AlgoSpec> algoSpecs = {
         {"bvh8 (exact, s=1)", FCD_BACKEND_BVH8,      2u, 1u},
         {"bvh8 (amort, s=2)", FCD_BACKEND_BVH8,      2u, 2u},
         {"st-knn (hash s=2)", FCD_BACKEND_ST_KNN,    2u, 1u},
         {"st-knn (hash s=1)", FCD_BACKEND_ST_KNN,    1u, 1u},
         {"grid-hash (exact)", FCD_BACKEND_GRID_HASH, 1u, 1u},
     };
+    if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u}};
     std::vector<AlgoScore> totals(algoSpecs.size());
     for (size_t i = 0; i < algoSpecs.size(); ++i) totals[i].label = algoSpecs[i].label;
 
@@ -693,46 +784,57 @@ int main(int argc, char** argv) {
 
         for (size_t aIdx = 0; aIdx < algoSpecs.size(); ++aIdx) {
             const auto& spec = algoSpecs[aIdx];
-            FcdConfig cfg{};
-            fcd_default_config(spec.backend, sc.queryRadius, &cfg);
-            cfg.hash_stride = spec.hashStride;
-            cfg.bvh_stride = spec.bvhStride;
-
             const uint32_t kPerQuery = (spec.backend == FCD_BACKEND_BVH8)
                 ? std::min<uint32_t>(16u, std::max<uint32_t>(4u, 4u * spec.bvhStride))
                 : 4u;
-            const uint32_t maxVt = std::max<uint32_t>(64u, mesh.vertexCount * kPerQuery);
-            const uint32_t maxEe = std::max<uint32_t>(64u, mesh.edgeCount * kPerQuery);
-            cfg.max_vt_pairs = maxVt;
-            cfg.max_ee_pairs = maxEe;
-
-            FcdDetector* det = fcd_create(sc.restPos.data(), vCount, sc.faces.data(), fCount, &cfg);
-            if (!det) {
-                std::fprintf(stderr, "ERROR: fcd_create failed for %s\n", spec.label.c_str());
-                return 3;
+            const uint32_t maxVt = external ? 0u : std::max<uint32_t>(64u, mesh.vertexCount * kPerQuery);
+            const uint32_t maxEe = external ? 0u : std::max<uint32_t>(64u, mesh.edgeCount * kPerQuery);
+            FcdDetector* det = nullptr;
+            if (!external) {
+                FcdConfig cfg{};
+                fcd_default_config(spec.backend, sc.queryRadius, &cfg);
+                cfg.hash_stride = spec.hashStride;
+                cfg.bvh_stride = spec.bvhStride;
+                cfg.max_vt_pairs = maxVt;
+                cfg.max_ee_pairs = maxEe;
+                det = fcd_create(sc.restPos.data(), vCount, sc.faces.data(), fCount, &cfg);
+                if (!det) {
+                    std::fprintf(stderr, "ERROR: fcd_create failed for %s\n", spec.label.c_str());
+                    return 3;
+                }
             }
 
             std::vector<uint32_t> vtV(maxVt), vtF(maxVt), ee0(maxEe), ee1(maxEe);
+            auto getPairs = [&](int step, FcdDetectStats& stats) {
+                if (external) {
+                    return readPairs(pairInput, pairEnd, stats.vt_count, vtV, vtF)
+                        && readPairs(pairInput, pairEnd, stats.ee_count, ee0, ee1);
+                }
+                return fcd_detect(det, frames[step].data(), sc.queryRadius,
+                                  vtV.data(), vtF.data(), ee0.data(), ee1.data(), &stats) == 0;
+            };
             std::vector<double> runAvgMs;
             double vtCritSum = 0.0, eeCritSum = 0.0, vtRecSum = 0.0, eeRecSum = 0.0, bloatSum = 0.0;
             int evalN = 0;
             int invalidCnt = 0;
 
-            // Run 0: exact oracle quality check via standalone C ABI (fcd_detect).
+            // Run 0: exact oracle quality check on the detected or replayed pairs.
             {
-                fcd_reset(det);
+                if (det) fcd_reset(det);
                 std::deque<std::unordered_set<uint64_t>> recentVt;
                 std::deque<std::unordered_set<uint64_t>> recentEe;
 
                 for (int s = 0; s < sc.steps; ++s) {
                     FcdDetectStats stats{};
-                    const int32_t rc = fcd_detect(
-                        det, frames[s].data(), sc.queryRadius,
-                        vtV.data(), vtF.data(), ee0.data(), ee1.data(), &stats
-                    );
-                    if (rc != 0) {
-                        std::fprintf(stderr, "ERROR: fcd_detect failed on %s step %d\n", spec.label.c_str(), s);
-                        fcd_destroy(det);
+                    if (!getPairs(s, stats)) {
+                        if (external) {
+                            std::fprintf(stderr, "ERROR: Pair stream read failed on %s step %d\n",
+                                         sc.name.c_str(), s);
+                        } else {
+                            std::fprintf(stderr, "ERROR: fcd_detect failed on %s step %d\n",
+                                         spec.label.c_str(), s);
+                            fcd_destroy(det);
+                        }
                         return 3;
                     }
 
@@ -779,7 +881,14 @@ int main(int argc, char** argv) {
                 }
             }
 
-            if (deviceOnly) {
+            double medianMs = 0.0;
+            if (external) {
+                if (!pairInput.read(reinterpret_cast<char*>(&medianMs), sizeof(medianMs)) ||
+                    !std::isfinite(medianMs) || medianMs < 0.0) {
+                    std::fprintf(stderr, "ERROR: Invalid pair stream timing for %s.\n", sc.name.c_str());
+                    return 3;
+                }
+            } else if (deviceOnly) {
                 // Zero-copy GPU-resident stream timing (mirrors solver-integrated encodeDetect)
                 const size_t posBytes = static_cast<size_t>(vCount) * 3u * sizeof(float);
                 std::vector<float*> dFrames(sc.steps, nullptr);
@@ -869,10 +978,11 @@ int main(int argc, char** argv) {
                 }
             }
 
-            fcd_destroy(det);
-
-            std::sort(runAvgMs.begin(), runAvgMs.end());
-            const double medianMs = runAvgMs[1];
+            if (det) {
+                fcd_destroy(det);
+                std::sort(runAvgMs.begin(), runAvgMs.end());
+                medianMs = runAvgMs[1];
+            }
             const double vtCrit = 100.0 * vtCritSum / static_cast<double>(std::max(1, evalN));
             const double eeCrit = 100.0 * eeCritSum / static_cast<double>(std::max(1, evalN));
             const double vtRec  = 100.0 * vtRecSum  / static_cast<double>(std::max(1, evalN));
@@ -904,6 +1014,10 @@ int main(int argc, char** argv) {
         }
         jsonScenes << "\n    ]}";
         std::printf("\n");
+    }
+    if (external && pairInput.tellg() != pairEnd) {
+        std::fprintf(stderr, "ERROR: Trailing data in pair stream.\n");
+        return 3;
     }
     jsonScenes << "\n  ]";
 
