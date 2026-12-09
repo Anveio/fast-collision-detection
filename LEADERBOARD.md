@@ -60,13 +60,13 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `bvh8` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `st-knn` | Tier 3 (`≥95%`) | `4-lane tile` | **7.319 ms** | 99.9% | 99.4% | 99.7% | 98.8% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `warp-fast` | **6.856 ms** | 99.9% | 99.6% | 99.7% | 98.9% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **4.567 ms** | 98.7% | 98.2% | 97.6% | 93.2% | PASS |
 
-*(For contributor-reported NVIDIA L40 Warp numbers at PR #56 — `0.651 ms` — see [docs/warp.md](docs/warp.md).)*
+*(Also tracked in `bench_warp.py`: default `warp` Tier 2 with step-4 expansion = `7.753 ms`, `99.9% VT / 99.7% EE` Crit, `99.7% / 99.1%` Top-4. For contributor-reported NVIDIA L40 Warp numbers at PR #56 — `0.651 ms` — see [docs/warp.md](docs/warp.md).)*
 
 ---
 

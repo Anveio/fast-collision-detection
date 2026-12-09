@@ -59,8 +59,8 @@ Official tables are **1 table per backend (3 methods × 3 tiers = 9 rows each)**
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `bvh8` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `st-knn` | Tier 3 (`≥95%`) | `4-lane tile` | **7.319 ms** | 99.9% | 99.4% | 99.7% | 98.8% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `warp-fast` | **6.856 ms** | 99.9% | 99.6% | 99.7% | 98.9% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **4.567 ms** | 98.7% | 98.2% | 97.6% | 93.2% | PASS |
