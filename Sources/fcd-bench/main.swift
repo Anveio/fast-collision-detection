@@ -557,13 +557,14 @@ print("# FastCollision Benchmark Scoreboard (`\(device.name)`)")
 print("Independent frozen CPU spatial-hash oracle | Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n")
 
 let scenarios = makeScenarios()
-let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int)] = [
-    ("bvh8 (exact, s=1)",  .bvh8,     2, 1),
-    ("bvh8 (amort, s=2)",  .bvh8,     2, 2),
-    ("st-knn (hash s=2)",  .stKnn,    2, 1),
-    ("st-knn (hash s=1)",  .stKnn,    1, 1),
-    ("grid-hash (exact)",  .gridHash, 1, 1),
-    ("meshlet-knn (s=6)",  .meshletKnn, 1, 1),
+let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int, fastBudget: Bool)] = [
+    ("bvh8 (exact, s=1)",  .bvh8,     2, 1, false),
+    ("bvh8 (amort, s=2)",  .bvh8,     2, 2, false),
+    ("st-knn (hash s=2)",  .stKnn,    2, 1, false),
+    ("st-knn (fast, s=6)", .stKnn,    6, 1, true),
+    ("st-knn (hash s=1)",  .stKnn,    1, 1, false),
+    ("grid-hash (exact)",  .gridHash, 1, 1, false),
+    ("meshlet-knn (s=6)",  .meshletKnn, 1, 1, false),
 ]
 var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 var jsonScenes = [[String: Any]]()
@@ -588,7 +589,8 @@ for sc in scenarios {
             backend: spec.backend,
             queryRadius: sc.queryRadius,
             hashStride: spec.hashStride,
-            bvhStride: spec.bvhStride
+            bvhStride: spec.bvhStride,
+            fastBudget: spec.fastBudget
         )
         let eng = try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
 

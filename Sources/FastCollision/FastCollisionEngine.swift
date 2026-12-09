@@ -29,6 +29,8 @@ public struct CollisionConfig {
     /// become nearest before the next detection, not just the current nearest 4.
     /// Resolved when the engine is created: later changes to either field keep that Top-K.
     public var bvhTopK: Int
+    /// ST-kNN: use reduced Tier-3 fast propagation budget (fewer neighbor/frontier probes for max speed).
+    public var fastBudget: Bool
 
     /// Resolved BVH8 top-K (4...16).
     public var resolvedBvhTopK: Int {
@@ -42,7 +44,8 @@ public struct CollisionConfig {
         maxEePairs: Int = 0,
         hashStride: Int = 2,
         bvhStride: Int = 1,
-        bvhTopK: Int = 0
+        bvhTopK: Int = 0,
+        fastBudget: Bool = false
     ) {
         self.backend = backend
         self.queryRadius = queryRadius
@@ -51,6 +54,7 @@ public struct CollisionConfig {
         self.hashStride = hashStride
         self.bvhStride = bvhStride
         self.bvhTopK = bvhTopK
+        self.fastBudget = fastBudget
     }
 }
 
@@ -1020,6 +1024,10 @@ public final class FastCollisionEngine {
             qR, mesh.avgEdgeLen, maxVt, maxEe,
             &stU, &pingIdx, &cflCheckInt
         )
+        let doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0
+        if config.fastBudget {
+            stU.doHash |= FCD_ST_FLAG_FAST_BUDGET
+        }
         let ping = (pingIdx == 0)
         let vtIn     = ping ? bufVtCandA : bufVtCandB
         let vtOut    = ping ? bufVtCandB : bufVtCandA
@@ -1038,7 +1046,7 @@ public final class FastCollisionEngine {
         let clearPso = stRemap ? pipelines.psoStClearRemap : pipelines.psoStClear
         let cflPso = stRemap ? pipelines.psoStCflCheckRemap : pipelines.psoStCflCheck
 
-        if stU.doHash != 0 {
+        if doHashActive {
             var forgetBuild: UInt32 = 0
             enc.setComputePipelineState(clearPso)
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
@@ -1125,7 +1133,7 @@ public final class FastCollisionEngine {
                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         enc.memoryBarrier(scope: .buffers)
 
-        let alwaysHash = (stU.doHash != 0)
+        let alwaysHash = doHashActive
         if v > 0 {
             enc.setComputePipelineState(pipelines.psoStVt(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)

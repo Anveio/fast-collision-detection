@@ -572,6 +572,7 @@ struct AlgoSpec {
     FcdBackend backend;
     uint32_t hashStride;
     uint32_t bvhStride;
+    bool fastBudget = false;
 };
 
 struct AlgoScore {
@@ -747,14 +748,15 @@ int main(int argc, char** argv) {
 
     const auto scenarios = makeScenarios();
     std::vector<AlgoSpec> algoSpecs = {
-        {"bvh8 (exact, s=1)", FCD_BACKEND_BVH8,        2u, 1u},
-        {"bvh8 (amort, s=2)", FCD_BACKEND_BVH8,        2u, 2u},
-        {"st-knn (hash s=2)", FCD_BACKEND_ST_KNN,      2u, 1u},
-        {"st-knn (hash s=1)", FCD_BACKEND_ST_KNN,      1u, 1u},
-        {"meshlet-knn (s=6)", FCD_BACKEND_MESHLET_KNN, 1u, 1u},
-        {"grid-hash (exact)", FCD_BACKEND_GRID_HASH,   1u, 1u},
+        {"bvh8 (exact, s=1)",  FCD_BACKEND_BVH8,        2u, 1u, false},
+        {"bvh8 (amort, s=2)",  FCD_BACKEND_BVH8,        2u, 2u, false},
+        {"st-knn (hash s=2)",  FCD_BACKEND_ST_KNN,      2u, 1u, false},
+        {"st-knn (fast, s=6)", FCD_BACKEND_ST_KNN,      6u, 1u, true},
+        {"st-knn (hash s=1)",  FCD_BACKEND_ST_KNN,      1u, 1u, false},
+        {"meshlet-knn (s=6)",  FCD_BACKEND_MESHLET_KNN, 1u, 1u, false},
+        {"grid-hash (exact)",  FCD_BACKEND_GRID_HASH,   1u, 1u, false},
     };
-    if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u}};
+    if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u, false}};
     std::vector<AlgoScore> totals(algoSpecs.size());
     for (size_t i = 0; i < algoSpecs.size(); ++i) totals[i].label = algoSpecs[i].label;
 
@@ -802,6 +804,9 @@ int main(int argc, char** argv) {
                 if (!det) {
                     std::fprintf(stderr, "ERROR: fcd_create failed for %s\n", spec.label.c_str());
                     return 3;
+                }
+                if (spec.fastBudget) {
+                    fcd_set_fast_budget(det, 1);
                 }
             }
 
