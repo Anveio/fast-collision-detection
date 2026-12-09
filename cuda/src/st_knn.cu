@@ -727,19 +727,25 @@ __global__ void st_prop_ee_kernel(
                 evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, edgeGeo, bestId, bestD2, worstIdx, worstD2);
             }
 
-            // 4) Post-JFA 1-ring edge expansion around closest edge (with canonical reverse scatter for ne < e)
+            // 4) Post-JFA 1-ring edge expansion around the closest edge and one other Top-4 entry (with canonical reverse scatter for ne < e)
             uint32_t min0 = 0u;
             #pragma unroll
             for (uint32_t k = 1u; k < CAND_K; ++k) {
                 if (bestD2[k] < bestD2[min0]) min0 = k;
             }
-            const uint32_t bestE0 = bestId[min0];
-            if (bestE0 != INVALID_ID) {
-                const uint32_t sBase = bestE0 * 8u;
+            // Split the four expansion probes: two around the closest entry and two around a rotating
+            // other live entry. The closest entry can be a same-surface neighbour while the missed
+            // partners sit next to another entry, often on the opposing surface.
+            const uint32_t seedA = bestId[min0];
+            uint32_t seedB = bestId[(min0 + 1u + (u.edgeProbePhase % 3u)) & 3u];
+            if (seedB == INVALID_ID) seedB = seedA;
+            const uint32_t slotBase = 2u * u.edgeProbePhase;
+            if (seedA != INVALID_ID) {
                 #pragma unroll
                 for (uint32_t k = 0u; k < 4u; ++k) {
-                    const uint32_t slot = (k + u.edgeProbePhase) & 7u;
-                    const uint32_t ne = __ldg(edgeAdj8 + sBase + slot);
+                    const uint32_t seed = (k < 2u) ? seedA : seedB;
+                    const uint32_t slot = (k + slotBase) & 7u;
+                    const uint32_t ne = __ldg(edgeAdj8 + seed * 8u + slot);
                     if (ne == INVALID_ID) continue;
                     if (ne < e) {
                         atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e);

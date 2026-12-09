@@ -778,17 +778,23 @@ kernel void st_prop_ee(
                 evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, edgeGeo, bestId, bestD2, worstIdx, worstD2);
             }
 
-            // 4) Post-JFA 1-ring edge expansion around closest edge (with canonical reverse scatter for ne < e)
+            // 4) Post-JFA 1-ring edge expansion around the closest edge and one other Top-4 entry (with canonical reverse scatter for ne < e)
             uint min0 = 0u;
             for (uint k = 1u; k < CAND_K; k++) {
                 if (bestD2[k] < bestD2[min0]) min0 = k;
             }
-            uint bestE0 = bestId[min0];
-            if (bestE0 != INVALID_ID) {
-                uint sBase = bestE0 * 8u;
+            // Split the four expansion probes: two around the closest entry and two around a rotating
+            // other live entry. The closest entry can be a same-surface neighbour while the missed
+            // partners sit next to another entry, often on the opposing surface.
+            uint seedA = bestId[min0];
+            uint seedB = bestId[(min0 + 1u + (u.edgeProbePhase % 3u)) & 3u];
+            if (seedB == INVALID_ID) seedB = seedA;
+            uint slotBase = 2u * u.edgeProbePhase;
+            if (seedA != INVALID_ID) {
                 for (uint k = 0u; k < 4u; k++) {
-                    uint slot = (k + u.edgeProbePhase) & 7u;
-                    uint ne = edgeAdj8[sBase + slot];
+                    uint seed = (k < 2u) ? seedA : seedB;
+                    uint slot = (k + slotBase) & 7u;
+                    uint ne = edgeAdj8[seed * 8u + slot];
                     if (ne == INVALID_ID) continue;
                     if (ne < e) {
                         atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
