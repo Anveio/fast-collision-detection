@@ -1174,25 +1174,23 @@ inline uint bvh8TakeFirstChild(thread uint& mask, uint original) {
     return first;
 }
 
-inline uint bvh8CompactHits(thread const Bvh8Node& nd, half3 loH, half3 hiH, half r2H) {
-    half4 gx0 = max(max(nd.minX0 - hiH.x, loH.x - nd.maxX0), half4(0.0h));
-    half4 gy0 = max(max(nd.minY0 - hiH.y, loH.y - nd.maxY0), half4(0.0h));
-    half4 gz0 = max(max(nd.minZ0 - hiH.z, loH.z - nd.maxZ0), half4(0.0h));
-    half4 d20 = fma(gx0, gx0, fma(gy0, gy0, gz0 * gz0));
+inline uint bvh8CompactHitsStream(device const Bvh8Node* nd, half3 loH, half3 hiH, half r2H) {
+    half4 g = max(max(nd->minX0 - hiH.x, loH.x - nd->maxX0), half4(0.0h));
+    half4 d2 = g * g;
+    g = max(max(nd->minY0 - hiH.y, loH.y - nd->maxY0), half4(0.0h));
+    d2 = fma(g, g, d2);
+    g = max(max(nd->minZ0 - hiH.z, loH.z - nd->maxZ0), half4(0.0h));
+    d2 = fma(g, g, d2);
+    uint mask = uint(d2.x <= r2H) | (uint(d2.y <= r2H) << 1u) | (uint(d2.z <= r2H) << 2u) | (uint(d2.w <= r2H) << 3u);
 
-    half4 gx1 = max(max(nd.minX1 - hiH.x, loH.x - nd.maxX1), half4(0.0h));
-    half4 gy1 = max(max(nd.minY1 - hiH.y, loH.y - nd.maxY1), half4(0.0h));
-    half4 gz1 = max(max(nd.minZ1 - hiH.z, loH.z - nd.maxZ1), half4(0.0h));
-    half4 d21 = fma(gx1, gx1, fma(gy1, gy1, gz1 * gz1));
-
-    return (uint(d20.x <= r2H)
-          | (uint(d20.y <= r2H) << 1u)
-          | (uint(d20.z <= r2H) << 2u)
-          | (uint(d20.w <= r2H) << 3u)
-          | (uint(d21.x <= r2H) << 4u)
-          | (uint(d21.y <= r2H) << 5u)
-          | (uint(d21.z <= r2H) << 6u)
-          | (uint(d21.w <= r2H) << 7u));
+    g = max(max(nd->minX1 - hiH.x, loH.x - nd->maxX1), half4(0.0h));
+    d2 = g * g;
+    g = max(max(nd->minY1 - hiH.y, loH.y - nd->maxY1), half4(0.0h));
+    d2 = fma(g, g, d2);
+    g = max(max(nd->minZ1 - hiH.z, loH.z - nd->maxZ1), half4(0.0h));
+    d2 = fma(g, g, d2);
+    mask |= (uint(d2.x <= r2H) << 4u) | (uint(d2.y <= r2H) << 5u) | (uint(d2.z <= r2H) << 6u) | (uint(d2.w <= r2H) << 7u);
+    return mask;
 }
 
 // Clear leaf bits for primitives already seeded into topSlot during warm start.
@@ -1319,25 +1317,7 @@ inline void bvh8QueryBoth(
         }
 
         while (hasNode) {
-            Bvh8Node nd = faceNodes[faceU.levelOffset[curLvl] + curIdx];
-            half4 gx0 = max(max(nd.minX0 - hiH.x, loH.x - nd.maxX0), half4(0.0h));
-            half4 gy0 = max(max(nd.minY0 - hiH.y, loH.y - nd.maxY0), half4(0.0h));
-            half4 gz0 = max(max(nd.minZ0 - hiH.z, loH.z - nd.maxZ0), half4(0.0h));
-            half4 d20 = fma(gx0, gx0, fma(gy0, gy0, gz0 * gz0));
-
-            half4 gx1 = max(max(nd.minX1 - hiH.x, loH.x - nd.maxX1), half4(0.0h));
-            half4 gy1 = max(max(nd.minY1 - hiH.y, loH.y - nd.maxY1), half4(0.0h));
-            half4 gz1 = max(max(nd.minZ1 - hiH.z, loH.z - nd.maxZ1), half4(0.0h));
-            half4 d21 = fma(gx1, gx1, fma(gy1, gy1, gz1 * gz1));
-
-            uint mask = (uint(d20.x <= r2H)
-                      | (uint(d20.y <= r2H) << 1u)
-                      | (uint(d20.z <= r2H) << 2u)
-                      | (uint(d20.w <= r2H) << 3u)
-                      | (uint(d21.x <= r2H) << 4u)
-                      | (uint(d21.y <= r2H) << 5u)
-                      | (uint(d21.z <= r2H) << 6u)
-                      | (uint(d21.w <= r2H) << 7u));
+            uint mask = bvh8CompactHitsStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loH, hiH, r2H);
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
@@ -1522,8 +1502,7 @@ inline void bvh8QueryBoth(
         device const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<device const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
         while (hasNode) {
             uint idx = edgeU.levelOffset[curLvl] + curIdx;
-            Bvh8Node nd = queryNodes[idx];
-            uint mask = bvh8CompactHits(nd, loH, hiH, r2H);
+            uint mask = bvh8CompactHitsStream(queryNodes + idx, loH, hiH, r2H);
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
@@ -1596,8 +1575,7 @@ inline void bvh8QueryBoth(
                 uint original = mask;
                 if (localEdges && mask != 0u) {
                     // Preserve the original first child when the tighter mask removes siblings.
-                    Bvh8Node world = edgeNodes[idx];
-                    original = bvh8CompactHits(world, worldLo, worldHi, r2H);
+                    original = bvh8CompactHitsStream(edgeNodes + idx, worldLo, worldHi, r2H);
                     if (minChild > cBase) original &= 0xFFu << min(8u, minChild - cBase);
                     mask &= original;
                 } else if (!localEdges && filterWide) {
