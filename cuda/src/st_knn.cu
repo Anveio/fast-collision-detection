@@ -743,11 +743,19 @@ __global__ void st_prop_ee_kernel(
             if (freshProbe || reuseProbe) {
                 const float invC = reuseProbe ? __uint_as_float(doHashFlag[2]) : u.invHashCell;
                 const uint32_t probes = reuseProbe ? 2u : 1u;
+                // An edge with a free Top-4 slot rotates through the 2x2x2 cells nearest its midpoint,
+                // one per hash step: a partner filed in a neighbouring cell is never in the midpoint cell.
+                const bool rotProbe = freshProbe && openSlot;
+                const uint32_t rot = ((u.detectCount * 2654435761u) >> 29) ^ (e & 7u);
+                const float3 rotOff = make_float3(static_cast<float>(rot & 1u) - 0.5f,
+                                                  static_cast<float>((rot >> 1) & 1u) - 0.5f,
+                                                  static_cast<float>(rot >> 2) - 0.5f);
                 uint32_t lastBucket = INVALID_ID;
                 for (uint32_t j = 0u; j < probes; ++j) {
-                    const float3 cellPos = reuseProbe
+                    float3 cellPos = reuseProbe
                         ? f3_mul(f3_fma(d1, 0.25f + 0.5f * static_cast<float>(j), p0), invC)
                         : f3_mul(f3_add(p0, p1), 0.5f * invC);
+                    if (rotProbe) cellPos = f3_add(cellPos, rotOff);
                     const uint32_t h = hashCell3(
                         static_cast<int32_t>(floorf(cellPos.x)),
                         static_cast<int32_t>(floorf(cellPos.y)),
