@@ -32,9 +32,9 @@ def select_three(values: wp.vec3i, index: int):
 
 
 @wp.func
-def hash_cell(x: int, y: int, z: int):
+def hash_cell(x: int, y: int, z: int, mask: int):
     value = wp.uint32(x) * wp.uint32(73856093) + wp.uint32(y) * wp.uint32(19349663) + wp.uint32(z) * wp.uint32(83492791)
-    return int(value & wp.uint32(16383))
+    return int(value & wp.uint32(mask))
 
 
 @wp.kernel
@@ -56,14 +56,14 @@ def clear_hash_kernel(hash_counts: wp.array[int], counts: wp.array[int], step: w
 
 
 @wp.kernel
-def insert_hash_kernel(positions: wp.array[wp.vec3], faces: wp.array[wp.vec3i], cell_size: float,
+def insert_hash_kernel(positions: wp.array[wp.vec3], faces: wp.array[wp.vec3i], cell_size: float, hash_mask: int,
                        hash_counts: wp.array[int], slots: wp.array2d[int], step: wp.array[int], motion: wp.array[int]):
     if (step[0] & 1) != 0 and motion[0] != step[0]:
         return
     face_id = wp.tid()
     face = faces[face_id]
     center = (positions[face[0]] + positions[face[1]] + positions[face[2]]) / (3.0 * cell_size)
-    bucket = hash_cell(int(wp.floor(center[0])), int(wp.floor(center[1])), int(wp.floor(center[2])))
+    bucket = hash_cell(int(wp.floor(center[0])), int(wp.floor(center[1])), int(wp.floor(center[2])), hash_mask)
     count = wp.atomic_add(hash_counts, bucket, 1)
     slot = count
     if slot >= 8:
@@ -173,7 +173,7 @@ def evaluate_edge(edge_id: int, edge: wp.vec2i, p: wp.vec3, q: wp.vec3, ring0: r
 @wp.kernel
 def vertex_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], faces: wp.array[wp.vec3i], rings: wp.array[ring_type],
                      face_neighbors: wp.array[wp.vec4i], previous: wp.array2d[wp.vec4i],
-                     hash_counts: wp.array[int], slots: wp.array2d[int], cell_size: float, radius: float,
+                     hash_counts: wp.array[int], slots: wp.array2d[int], cell_size: float, hash_mask: int, radius: float,
                      counts: wp.array[int], query_ids: wp.array[int], target_ids: wp.array[int], step: wp.array[int], motion: wp.array[int], last_positions: wp.array[wp.vec3], vertex_reverse: wp.array2d[int], vertex_faces: wp.array[wp.vec2i]):
     thread_id = wp.tid()
     # Each warp visits 32 neighboring queries with one of four candidate lanes.
@@ -221,7 +221,7 @@ def vertex_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], faces: 
     if do_hash:
         for index in range(lane, 64, 4):
             corner = index // 8
-            bucket = hash_cell(x + (corner & 1), y + ((corner >> 1) & 1), z + ((corner >> 2) & 1))
+            bucket = hash_cell(x + (corner & 1), y + ((corner >> 1) & 1), z + ((corner >> 2) & 1), hash_mask)
             slot = index % 8
             if slot < hash_counts[bucket]:
                 ids, distances = evaluate_triangle(vertex, p, ring, slots[bucket, slot], positions, faces, ids, distances)
@@ -303,7 +303,7 @@ def vertex_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], faces: 
 def edge_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i], rings: wp.array[ring_type],
                    face_edges: wp.array[wp.vec3i], edge_neighbors: wp.array[ring_type],
                    vertices: wp.array2d[wp.vec4i], previous: wp.array2d[wp.vec4i], reverse: wp.array2d[int],
-                   hash_counts: wp.array[int], slots: wp.array2d[int], cell_size: float, radius: float, step: wp.array[int],
+                   hash_counts: wp.array[int], slots: wp.array2d[int], cell_size: float, hash_mask: int, radius: float, step: wp.array[int],
                    counts: wp.array[int], query_ids: wp.array[int], target_ids: wp.array[int], motion: wp.array[int]):
     thread_id = wp.tid()
     raw_edge = (thread_id // 128) * 32 + thread_id % 32
@@ -317,7 +317,7 @@ def edge_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], edges: wp
     own = previous[old_phase, edge_id]
     neighbors = edge_neighbors[edge_id]
     center = (p + q) / (2.0 * cell_size)
-    bucket = hash_cell(int(wp.floor(center[0])), int(wp.floor(center[1])), int(wp.floor(center[2])))
+    bucket = hash_cell(int(wp.floor(center[0])), int(wp.floor(center[1])), int(wp.floor(center[2])), hash_mask)
     seed_distance = radius * radius
     seed_id = select_four(own, lane)
     if seed_id >= 0:
@@ -333,7 +333,8 @@ def edge_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], edges: wp
             ids, distances = insert_contact(ids, distances, own[seed_slot], distance)
     epoch = step[0]
     scatter = raw_edge < edges.shape[0]
-    for index_round in range(3):
+    # Query all 8 edge neighbors (6 direct + 2 two-hop from propagation_topology, PR #67).
+    for index_round in range(4):
         index = lane + 4 * index_round
         neighbor = select_eight(neighbors, index // 2)
         if neighbor >= 0:
@@ -375,6 +376,18 @@ def edge_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], edges: wp
                 face = slots[bucket, slot]
                 candidate = select_three(face_edges[face], index % 3)
                 ids, distances = evaluate_edge(edge_id, edge, p, q, ring0, ring1, candidate, positions, edges, ids, distances, reverse, new_phase, (edge_id + index + 44 + epoch) & 3, scatter)
+    # Virtual interior edge probes for long edges (> 2r, inspired by meshlet-knn).
+    if wp.length_sq(q - p) > 4.0 * radius * radius and ((epoch & 1) == 0 or motion[0] == epoch):
+        t = 0.2 + 0.2 * float(lane)
+        probe_pt = (p + (q - p) * t) / cell_size
+        ibucket = hash_cell(int(wp.floor(probe_pt[0])), int(wp.floor(probe_pt[1])), int(wp.floor(probe_pt[2])), hash_mask)
+        icount = wp.min(hash_counts[ibucket], 8)
+        for slot in range(icount):
+            face = slots[ibucket, slot]
+            fe = face_edges[face]
+            for k in range(3):
+                candidate = select_three(fe, k)
+                ids, distances = evaluate_edge(edge_id, edge, p, q, ring0, ring1, candidate, positions, edges, ids, distances, reverse, new_phase, (edge_id + slot * 3 + k + epoch) & 3, scatter)
     hint = reverse[edge_id, old_phase * 4 + lane]
     if hint >= 0:
         candidate = hint
@@ -471,8 +484,13 @@ class WarpCollisionDetector(CollisionMesh):
         self.epochs = wp.full(self.vertex_count, -1, dtype=int, device=self.device)
         self.motion = wp.full(1, -1, dtype=int, device=self.device)
         self.last_positions = wp.clone(self.positions)
-        self.hash_counts = wp.zeros(16384, dtype=int, device=self.device)
-        self.hash_slots = wp.empty((16384, 8), dtype=int, device=self.device)
+        hb = 16384
+        while hb < max(self.face_count, self.edge_count) and hb < 131072:
+            hb <<= 1
+        self.hash_buckets = hb
+        self.hash_mask = hb - 1
+        self.hash_counts = wp.zeros(hb, dtype=int, device=self.device)
+        self.hash_slots = wp.empty((hb, 8), dtype=int, device=self.device)
         lengths = np.linalg.norm(np.asarray(rest_positions)[self.edges[:, 0]] - np.asarray(rest_positions)[self.edges[:, 1]], axis=1)
         self.cell_size = max(query_radius * 0.75 + float(lengths.mean()) * 0.65, float(lengths.mean()))
 
@@ -503,16 +521,16 @@ class WarpCollisionDetector(CollisionMesh):
         radius = self._validate_positions(positions, query_radius)
         if radius != self.query_radius:
             raise ValueError("Changing the radius requires a new detector")
-        wp.launch(clear_hash_kernel, max(16384, self.vertex_count), [self.hash_counts, self.counts, self.step, positions, self.last_positions, self.epochs, self.motion, self.query_radius], block_dim=128, device=self.device)
+        wp.launch(clear_hash_kernel, max(self.hash_buckets, self.vertex_count), [self.hash_counts, self.counts, self.step, positions, self.last_positions, self.epochs, self.motion, self.query_radius], block_dim=128, device=self.device)
         wp.launch(insert_hash_kernel, self.face_count,
-                  [positions, self.faces, self.cell_size, self.hash_counts, self.hash_slots, self.step, self.motion], block_dim=128, device=self.device)
+                  [positions, self.faces, self.cell_size, self.hash_mask, self.hash_counts, self.hash_slots, self.step, self.motion], block_dim=128, device=self.device)
         wp.launch(vertex_st_kernel, ((self.vertex_count + 31) // 32) * 128,
                   [self.vertex_order, positions, self.faces, self.adjacency, self.face_neighbors, self.previous_vt,
-                   self.hash_counts, self.hash_slots, self.cell_size, self.query_radius, self.counts, self.vt_query, self.vt_target, self.step, self.motion, self.last_positions, self.vertex_reverse, self.vertex_faces],
+                   self.hash_counts, self.hash_slots, self.cell_size, self.hash_mask, self.query_radius, self.counts, self.vt_query, self.vt_target, self.step, self.motion, self.last_positions, self.vertex_reverse, self.vertex_faces],
                   block_dim=128, device=self.device)
         wp.launch(edge_st_kernel, ((self.edge_count + 31) // 32) * 128,
                   [self.edge_order, positions, self.edge_vertices, self.adjacency, self.face_edges, self.edge_neighbors,
                    self.previous_vt, self.previous_ee, self.reverse,
-                   self.hash_counts, self.hash_slots, self.cell_size, self.query_radius, self.step, self.counts, self.ee_query, self.ee_target, self.motion],
+                   self.hash_counts, self.hash_slots, self.cell_size, self.hash_mask, self.query_radius, self.step, self.counts, self.ee_query, self.ee_target, self.motion],
                   block_dim=128, device=self.device)
         return self.counts

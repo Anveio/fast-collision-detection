@@ -13,6 +13,7 @@ import numpy as np
 import warp as wp
 
 from fast_collision_warp import WarpCollisionDetector
+from meshlet_knn_warp import WarpMeshletCollisionDetector
 from warp_benchmark import CudaBaseline, ReferenceSuite, pair_keys
 
 
@@ -91,7 +92,7 @@ def check_pairs(vt, ee, faces, edges, vertex_count):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenes", nargs="*", type=int, default=list(range(12)))
-    parser.add_argument("--backends", nargs="+", choices=("warp", "st-knn", "bvh8"), default=["warp", "st-knn", "bvh8"])
+    parser.add_argument("--backends", nargs="+", choices=("warp", "meshlet-warp", "st-knn", "bvh8"), default=["warp", "st-knn", "bvh8"])
     parser.add_argument("--skip-quality", action="store_true")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--json", type=Path)
@@ -121,6 +122,8 @@ def main():
         for backend in arguments.backends:
             if backend == "warp":
                 detectors[backend] = WarpCollisionDetector(rest, faces, radius)
+            elif backend == "meshlet-warp":
+                detectors[backend] = WarpMeshletCollisionDetector(rest, faces, radius)
             else:
                 detectors[backend] = CudaBaseline(rest, faces, radius, backend=backend)
             np.testing.assert_array_equal(detectors[backend].edges, checker.edges)
