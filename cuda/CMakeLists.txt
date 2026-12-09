@@ -94,3 +94,22 @@ target_compile_options(fcd-bench-cuda PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3>
     $<$<CXX_COMPILER_ID:MSVC>:/O2>
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(fcd-test-core
+        ../tests/test_core.cpp
+        ../core/src/collision_mesh.cpp
+        ../core/src/fcd_core.cpp
+    )
+    target_include_directories(fcd-test-core PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FastCollision/Resources
+    )
+    target_compile_options(fcd-test-core PRIVATE
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2 -Wall -Wextra -Werror>
+        $<$<CXX_COMPILER_ID:MSVC>:/O2 /W4>
+    )
+    add_test(NAME fcd-test-core COMMAND fcd-test-core)
+endif()
