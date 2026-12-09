@@ -6,7 +6,7 @@ A standalone, zero-dependency GPU self-collision detection module & **crowdsourc
 
 - **`st-knn`** (*Spatio-Temporal k-NN*): Graph-JFA Top-K temporal propagation + alternating lossy rotating spatial hash sampler. Read the 1-page mini-paper: **[docs/st_knn_paper.html](docs/st_knn_paper.html)**.
 - **`bvh8`** (*Newton-Style 8-Wide BVH8*): 96-byte conservative FP16 8-wide GPU BVH8 with component-aware spatial-median splits and 3-dispatch fused refit + query.
-- **`meshlet-knn`** (*2-Level FP16 Meshlet + Temporal Reuse, Metal-only challenger*, PR #58): ≤32F/≤32V meshlets under a flat 2-level FP16 `SuperBox32`/`MeshletBox32` broadphase with CFL-gated `s=6` temporal reuse and VT-derived EE.
+- **`meshlet-knn`** (*2-Level FP16 Meshlet + Temporal Reuse*, Metal + CUDA, PR #58+): ≤32F/≤32V meshlets under a flat 2-level FP16 `SuperBox32`/`MeshletBox32` broadphase with CFL-gated `s=6` temporal reuse and VT-derived + Graph-JFA EE.
 
 > **Crowdsourced Paper Experiment:** Want to become a co-author? Ship a PR that improves speed or quality of either `st-knn` or `bvh8`, adds a stronger baseline, or fixes a bug. See **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[AUTHORS.md](AUTHORS.md)** — no need to DM, just paste your `bash scripts/score.sh` output in a PR!
 
@@ -33,7 +33,7 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 | Hillclimb | `bvh8 (amort, s=2)` | **4.777 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
 | Hillclimb | `st-knn (hash s=2)` | **4.118 ms** | 99.9% | 99.6% | 99.7% | 98.4% | 0.31x | PASS |
 | Hillclimb | `st-knn (hash s=1)` | **4.745 ms** | 100.0% | 99.6% | 99.9% | 98.6% | 0.31x | PASS |
-| Challenger | `meshlet-knn (s=6)` (Metal only, PR #58+) | **2.590 ms** | 99.9% | 98.9% | 99.4% | 97.4% | 0.31x | PASS |
+| Challenger | `meshlet-knn (s=6)` (PR #58+) | **2.590 ms** | 99.9% | 98.9% | 99.4% | 97.4% | 0.31x | PASS |
 | Reference | `grid-hash (exact)` | **31.054 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
 
 *(External Suite v2 9-scene Metal references on Apple M5: `Metal Hardware RT` [`baselines/metal_rt/`] **42.280 ms**, `BVTT Front Tracking` [`baselines/bvtt_front/`, Tang et al. style] **64.675 ms**, vs. `st-knn (hash s=2)` **2.465 ms** on the same 9 scenes.)*
@@ -41,23 +41,24 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 #### NVIDIA Tesla T4 (CUDA, `bash scripts/score_cuda.sh --device-only` — Suite v3, 12 scenes)
 | Category | Backend | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **6.052 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Hillclimb | `bvh8 (amort, s=2)` | **5.268 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **4.194 ms** | 99.9% | 99.6% | 99.7% | 98.5% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **5.271 ms** | 100.0% | 99.6% | 99.9% | 98.6% | 0.31x | PASS |
-| Reference | `grid-hash (exact)` | **25.320 ms** | 99.7% | 99.1% | 99.8% | 99.3% | 0.31x | PASS |
+| Hillclimb | `bvh8 (exact, s=1)` | **6.428 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (amort, s=2)` | **5.380 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **4.234 ms** | 99.9% | 99.6% | 99.7% | 98.5% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **5.422 ms** | 100.0% | 99.6% | 99.9% | 98.6% | 0.31x | PASS |
+| Challenger | `meshlet-knn (s=6)` (Metal + CUDA) | **2.112 ms** | 99.9% | 99.0% | 99.4% | 97.4% | 0.31x | PASS |
+| Reference | `grid-hash (exact)` | **25.337 ms** | 99.7% | 99.1% | 99.8% | 99.3% | 0.31x | PASS |
 | Reference | `Newton / Warp` (default `16/32` slots, PR #68) | **33.781 ms*** | 68.8% | 87.9% | 72.0% | 90.5% | 3923x | FAIL |
 | Reference | `Newton / Warp` (overflow-free `201/351` slots) | **34.832 ms*** | 100.0% | 100.0% | 100.0% | 99.8% | 3923x | REF |
 | Reference | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`, 9 scenes, T4) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
 
 *\*Newton / Warp scored on Suite v3 (PR #68, 18× slower than `st-knn s=2` on the same GPU); default `16/32` slots silently drop 95M VT / 435M EE entries (`12.4%` VT Crit on 32K Fold). Pure stock Warp `st-knn` (`python/fast_collision_warp.py`, PR #56) runs **1.50× faster** than native CUDA `st-knn` on NVIDIA L40 (`0.651 ms` vs `0.979 ms`, `99.92% VT / 99.15% EE` crit).*
 
-> **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and the Metal-only challenger **`meshlet-knn`**). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
+> **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and **`meshlet-knn`** on Metal & CUDA). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
 *Open challenges right now (Suite v3 — 12 scenes):*
-- **ST-kNN hackers:** `st-knn (s=2)` now hits **99.9% VT / 99.6% EE** (`s=1`: **100.0% VT / 99.6% EE**) across all 12 scenes at **`4.41 ms`** on M5 / **`4.76 ms`** on T4 — push native Metal/CUDA `st-knn` under **`2.5 ms`** on M5 (e.g., cooperative 4-thread-per-query SIMD/warp execution as in PR #56!) without losing recall!
-- **Meshlet-kNN hackers:** `meshlet-knn (s=6)` already runs in **`2.17 ms`** on M5 (`99.9%` VT Crit) — lift its EE recall from `97.2%` Crit / `93.4%` Top-4 toward `99.5%+` (e.g., reverse-neighbor feedback or rotating EE probes) and/or port it to CUDA!
-- **BVH8 hackers:** `bvh8 (exact, s=1)` is down to **`7.04 ms`** on T4 / **`6.01 ms`** on M5 — push it under **`5.0 ms`** on M5 across all 12 scenes while preserving `100.0%` recall!
+- **ST-kNN hackers:** `st-knn (s=2)` hits **99.9% VT / 99.6% EE** (`s=1`: **100.0% VT / 99.6% EE**) across all 12 scenes at **`4.12 ms`** on M5 / **`4.23 ms`** on T4 — push native Metal/CUDA `st-knn` under **`2.5 ms`** (e.g., cooperative 4-thread-per-query SIMD/warp execution as in PR #56!) without losing recall!
+- **Meshlet-kNN hackers:** `meshlet-knn (s=6)` now runs on both **Metal (`2.59 ms`, M5)** and **CUDA (`2.11 ms`, T4 — 2.0× faster than `st-knn s=2`!)** at **`99.9%` VT / `99.0%` EE** crit — push EE recall past `99.5%` and/or cut discovery cost under `1.8 ms`!
+- **BVH8 hackers:** `bvh8 (exact, s=1)` is down to **`5.72 ms`** on M5 / **`6.43 ms`** on T4 — push it under **`5.0 ms`** on M5 across all 12 scenes while preserving `100.0%` recall!
 
 ---
 
