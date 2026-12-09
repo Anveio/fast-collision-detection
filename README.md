@@ -29,12 +29,12 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 #### Apple M5 (Metal, `bash scripts/score.sh` — Suite v3, 12 scenes)
 | Category | Backend | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **5.717 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Hillclimb | `bvh8 (amort, s=2)` | **4.777 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **4.118 ms** | 99.9% | 99.6% | 99.7% | 98.4% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **4.745 ms** | 100.0% | 99.6% | 99.9% | 98.6% | 0.31x | PASS |
-| Challenger | `meshlet-knn (s=6)` (PR #58+) | **2.590 ms** | 99.9% | 98.9% | 99.4% | 97.4% | 0.31x | PASS |
-| Reference | `grid-hash (exact)` | **31.054 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
+| Hillclimb | `bvh8 (exact, s=1)` | **5.716 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (amort, s=2)` | **4.652 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **3.975 ms** | 99.9% | 99.7% | 99.7% | 99.1% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **4.458 ms** | 100.0% | 99.7% | 99.9% | 99.2% | 0.31x | PASS |
+| Challenger | `meshlet-knn (s=6)` (PR #58+) | **2.496 ms** | 99.9% | 99.0% | 99.4% | 97.4% | 0.31x | PASS |
+| Reference | `grid-hash (exact)` | **30.008 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
 
 *(External Suite v2 9-scene Metal references on Apple M5: `Metal Hardware RT` [`baselines/metal_rt/`] **42.280 ms**, `BVTT Front Tracking` [`baselines/bvtt_front/`, Tang et al. style] **64.675 ms**, vs. `st-knn (hash s=2)` **2.465 ms** on the same 9 scenes.)*
 
@@ -55,10 +55,11 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 
 > **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and **`meshlet-knn`** on Metal & CUDA). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
-*Open challenges right now (Suite v3 — 12 scenes):*
-- **ST-kNN hackers:** `st-knn (s=2)` hits **99.9% VT / 99.6% EE** (`s=1`: **100.0% VT / 99.6% EE**) across all 12 scenes at **`4.12 ms`** on M5 / **`4.23 ms`** on T4 — push native Metal/CUDA `st-knn` under **`2.5 ms`** (e.g., cooperative 4-thread-per-query SIMD/warp execution as in PR #56!) without losing recall!
-- **Meshlet-kNN hackers:** `meshlet-knn (s=6)` now runs on both **Metal (`2.59 ms`, M5)** and **CUDA (`2.11 ms`, T4 — 2.0× faster than `st-knn s=2`!)** at **`99.9%` VT / `99.0%` EE** crit — push EE recall past `99.5%` and/or cut discovery cost under `1.8 ms`!
+*Open challenges right now (Suite v3 — 12 scenes; **perf/recall bar:** always-on recall improvements should stay within `≤ 1–5%` runtime cost, otherwise keep the fast mode default or gate behind a budget flag):*
+- **ST-kNN hackers:** `st-knn (s=2)` hits **99.9% VT / 99.7% EE** (`99.7% / 99.1%` Top-4; `s=1`: **100.0% VT / 99.7% EE**) across all 12 scenes at **`3.98 ms`** on M5 / **`4.23 ms`** on T4 — push native Metal/CUDA `st-knn` under **`2.5 ms`** (e.g., cooperative 4-thread-per-query SIMD/warp execution as in PR #56!) without losing recall!
+- **Meshlet-kNN hackers:** `meshlet-knn (s=6)` now runs on both **Metal (`2.50 ms`, M5)** and **CUDA (`2.11 ms`, T4 — 2.0× faster than `st-knn s=2`!)** at **`99.9%` VT / `99.0%` EE** crit — push EE recall past `99.5%` **without sacrificing speed (`≤ 5%` cost or configurable budget)**, and/or cut discovery cost under `1.8 ms`!
 - **BVH8 hackers:** `bvh8 (exact, s=1)` is down to **`5.72 ms`** on M5 / **`6.43 ms`** on T4 — push it under **`5.0 ms`** on M5 across all 12 scenes while preserving `100.0%` recall!
+- **Shared Core (`core/` & `fcd_gpu_common.h`):** Both Metal and CUDA now share `core/src/collision_mesh.cpp`, `core/include/fcd_core.h`, and `Sources/FastCollision/Resources/fcd_gpu_common.h` (`FcdStTop4`, `FcdStVtTop4`, geometry math, reservoir sampling) to eliminate backend drift.
 
 ---
 

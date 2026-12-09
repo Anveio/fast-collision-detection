@@ -393,10 +393,6 @@ static void testGpuMathPrimitives() {
         EXPECT_TRUE(r <= s);
     }
 
-    // PR #28/#45 BVH8 warm-start radius tightening
-    EXPECT_TRUE(fcd_bvh8_warm_radius_sq(0.0f) > 0.0f);
-    EXPECT_TRUE(fcd_bvh8_warm_radius_sq(1.0e-6f) > 1.0e-6f);
-
     // Degenerate point triangle & zero-length edges
     const FcdF3 zeroPt = fcd_f3(0.0f, 0.0f, 0.0f);
     EXPECT_NEAR(fcd_tri_dist_sq(zeroPt, zeroPt, zeroPt, fcd_f3(0.0f, 0.0f, 2.0f)), 4.0f, 1e-6f);
@@ -405,21 +401,29 @@ static void testGpuMathPrimitives() {
     EXPECT_NEAR(fcd_edge_dist_sq_st(zeroPt, zeroPt, 0.0f, 0.0f, fcd_f3(0.0f, 3.0f, 0.0f), zeroPt, 0.0f, 0.0f), 9.0f, 1e-6f);
     EXPECT_NEAR(fcd_edge_dist_sq_bvh(zeroPt, zeroPt, 0.0f, 0.0f, fcd_f3(0.0f, 3.0f, 0.0f), fcd_f3(0.0f, 3.0f, 0.0f)), 9.0f, 1e-6f);
 
-    // Top-4 insert cache
-    uint32_t bestId[4] = { CORE_INVALID_ID, CORE_INVALID_ID, CORE_INVALID_ID, CORE_INVALID_ID };
-    float bestD2[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-    uint32_t worstIdx = 0;
-    float worstD2 = 1.0f;
-    fcd_try_insert_topk(10, 0.5f, bestId, bestD2, worstIdx, worstD2);
-    fcd_try_insert_topk(11, 0.2f, bestId, bestD2, worstIdx, worstD2);
-    fcd_try_insert_topk(12, 0.4f, bestId, bestD2, worstIdx, worstD2);
-    fcd_try_insert_topk(13, 0.3f, bestId, bestD2, worstIdx, worstD2);
-    fcd_try_insert_topk(14, 0.1f, bestId, bestD2, worstIdx, worstD2);
-    EXPECT_TRUE(!fcd_already_in_topk(10, bestId));
-    EXPECT_TRUE(fcd_already_in_topk(14, bestId));
-    EXPECT_NEAR(worstD2, 0.4f, 1e-7f);
-    EXPECT_TRUE(fcd_bvh8_worst_idx_4(bestD2) == worstIdx);
-    EXPECT_TRUE(fcd_bvh8_worst_idx_k(bestD2, 4) == worstIdx);
+    // Scalar-register sorted Top-4 caches (FcdStTop4 + FcdStVtTop4)
+    FcdStTop4 eeTop;
+    eeTop.init(1.0f);
+    eeTop.insert(10, 0.5f);
+    eeTop.insert(11, 0.2f);
+    eeTop.insert(12, 0.4f);
+    eeTop.insert(13, 0.3f);
+    eeTop.insert(14, 0.1f);
+    EXPECT_TRUE(!eeTop.contains(10));
+    EXPECT_TRUE(eeTop.contains(14));
+    EXPECT_TRUE(eeTop.id0 == 14 && eeTop.id1 == 11 && eeTop.id2 == 13 && eeTop.id3 == 12);
+    EXPECT_NEAR(eeTop.d3, 0.4f, 1e-7f);
+
+    FcdStVtTop4 vtTop;
+    vtTop.init(1.0f);
+    vtTop.insert(100, 0.1f, true);
+    vtTop.insert(200, 0.2f, false);
+    vtTop.promoteNonLocal();
+    EXPECT_TRUE(vtTop.id0 == 200 && !vtTop.l0 && vtTop.id1 == 100 && vtTop.l1);
+
+    const float bestD2[4] = { 0.1f, 0.4f, 0.2f, 0.3f };
+    EXPECT_TRUE(fcd_bvh8_worst_idx_4(bestD2) == 1u);
+    EXPECT_TRUE(fcd_bvh8_worst_idx_k(bestD2, 4) == 1u);
 }
 
 int main() {

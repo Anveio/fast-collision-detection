@@ -87,11 +87,7 @@ __device__ __forceinline__ void fileFaceInBucket(
     if (slot < HASH_SLOTS_VT) {
         faceHashSlots[h * 8u + slot] = f;
     } else if (!extra) {
-        uint32_t x = f ^ (detectCount * 2654435761u);
-        x ^= x >> 16u;
-        x *= 2246822519u;
-        x ^= x >> 13u;
-        const uint32_t r = x % (slot + 1u);
+        const uint32_t r = fcd_st_reservoir_slot(f, detectCount, slot);
         if (r < HASH_SLOTS_VT) {
             faceHashSlots[h * 8u + r] = f;
         }
@@ -172,99 +168,8 @@ __global__ void st_pack_insert_hash_kernel(
                                  x != ix || y != iy || z != iz);
 }
 
-// ---------- Scalar-Register Sorted Top-4 Caches (PR #20 parity with Metal) ----------
-struct StTop4 {
-    uint32_t id0, id1, id2, id3;
-    float d0, d1, d2, d3;
-
-    __device__ __forceinline__ void init(float r2) {
-        id0 = INVALID_ID; id1 = INVALID_ID; id2 = INVALID_ID; id3 = INVALID_ID;
-        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
-    }
-
-    __device__ __forceinline__ bool contains(uint32_t id) const {
-        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
-    }
-
-    __device__ __forceinline__ void insert(uint32_t id, float dist2) {
-        if (dist2 >= d3) return;
-        if (dist2 < d2) {
-            d3 = d2; id3 = id2;
-            if (dist2 < d1) {
-                d2 = d1; id2 = id1;
-                if (dist2 < d0) {
-                    d1 = d0; id1 = id0;
-                    d0 = dist2; id0 = id;
-                } else {
-                    d1 = dist2; id1 = id;
-                }
-            } else {
-                d2 = dist2; id2 = id;
-            }
-        } else {
-            d3 = dist2; id3 = id;
-        }
-    }
-};
-
-struct StVtTop4 {
-    uint32_t id0, id1, id2, id3;
-    float d0, d1, d2, d3;
-    bool l0, l1, l2, l3;
-
-    __device__ __forceinline__ void init(float r2) {
-        id0 = INVALID_ID; id1 = INVALID_ID; id2 = INVALID_ID; id3 = INVALID_ID;
-        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
-        l0 = false; l1 = false; l2 = false; l3 = false;
-    }
-
-    __device__ __forceinline__ bool contains(uint32_t id) const {
-        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
-    }
-
-    __device__ __forceinline__ void insert(uint32_t id, float dist2, bool isLocal) {
-        if (dist2 >= d3) return;
-        if (dist2 < d2) {
-            d3 = d2; id3 = id2; l3 = l2;
-            if (dist2 < d1) {
-                d2 = d1; id2 = id1; l2 = l1;
-                if (dist2 < d0) {
-                    d1 = d0; id1 = id0; l1 = l0;
-                    d0 = dist2; id0 = id; l0 = isLocal;
-                } else {
-                    d1 = dist2; id1 = id; l1 = isLocal;
-                }
-            } else {
-                d2 = dist2; id2 = id; l2 = isLocal;
-            }
-        } else {
-            d3 = dist2; id3 = id; l3 = isLocal;
-        }
-    }
-
-    // CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
-    // in slot 0 so 1-seed Graph-JFA propagates opposing-sheet contacts across tight creases,
-    // while keeping the closest remaining candidate (e.g. a 1-ring crease) in slot 1 for EE scatter.
-    __device__ __forceinline__ void promoteNonLocal() {
-        if (id0 == INVALID_ID || !l0) return;
-        if (id1 != INVALID_ID && !l1) {
-            uint32_t ti = id1; float td = d1; bool tl = l1;
-            id1 = id0; d1 = d0; l1 = l0;
-            id0 = ti;  d0 = td; l0 = tl;
-        } else if (id2 != INVALID_ID && !l2) {
-            uint32_t ti = id2; float td = d2; bool tl = l2;
-            id2 = id1; d2 = d1; l2 = l1;
-            id1 = id0; d1 = d0; l1 = l0;
-            id0 = ti;  d0 = td; l0 = tl;
-        } else if (id3 != INVALID_ID && !l3) {
-            uint32_t ti = id3; float td = d3; bool tl = l3;
-            id3 = id2; d3 = d2; l3 = l2;
-            id2 = id1; d2 = d1; l2 = l1;
-            id1 = id0; d1 = d0; l1 = l0;
-            id0 = ti;  d0 = td; l0 = tl;
-        }
-    }
-};
+using StTop4 = FcdStTop4;
+using StVtTop4 = FcdStVtTop4;
 
 __device__ __forceinline__ bool isDirectNeighbor(uint32_t vertex, const uint4* ring) {
     return vertex == ring[0].x || vertex == ring[0].y || vertex == ring[0].z || vertex == ring[0].w

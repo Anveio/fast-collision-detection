@@ -108,10 +108,6 @@ FCD_GPU_FN float fcd_fma(float a, float b, float c) { return fma(a, b, c); }
 FCD_GPU_FN float fcd_clamp01(float x) { return saturate(x); }
 FCD_GPU_FN float fcd_select_f32(bool cond, float a, float b) { return select(b, a, cond); }
 FCD_GPU_FN int32_t fcd_floor_i32(float x) { return int32_t(floor(x)); }
-FCD_GPU_FN float fcd_bvh8_warm_radius_sq(float worst) {
-    /* Next IEEE-754 float up for worst >= 0, floored at FLT_MIN so zero survives FTZ. */
-    return max(as_type<float>(as_type<uint>(worst) + 1u), 0x1p-126f);
-}
 #else
 #if defined(__CUDACC__)
 #define FCD_GPU_FN __device__ __forceinline__
@@ -119,14 +115,12 @@ FCD_GPU_FN float fcd_bvh8_warm_radius_sq(float worst) {
 #define FCD_FMIN(a, b)   fminf((a), (b))
 #define FCD_FMAX(a, b)   fmaxf((a), (b))
 #define FCD_FLOOR(x)     floorf((x))
-#define FCD_NEXTAFTER(x) nextafterf((x), 3.0e38f)
 #else
 #define FCD_GPU_FN inline
 #define FCD_FMA(a, b, c) std::fma((a), (b), (c))
 #define FCD_FMIN(a, b)   std::fmin((a), (b))
 #define FCD_FMAX(a, b)   std::fmax((a), (b))
 #define FCD_FLOOR(x)     std::floor((x))
-#define FCD_NEXTAFTER(x) std::nextafter((x), 3.0e38f)
 #endif
 #define FCD_THREAD
 
@@ -158,14 +152,10 @@ FCD_GPU_FN float fcd_fma(float a, float b, float c) { return FCD_FMA(a, b, c); }
 FCD_GPU_FN float fcd_clamp01(float x) { return FCD_FMIN(1.0f, FCD_FMAX(0.0f, x)); }
 FCD_GPU_FN float fcd_select_f32(bool cond, float a, float b) { return cond ? a : b; }
 FCD_GPU_FN int32_t fcd_floor_i32(float x) { return static_cast<int32_t>(FCD_FLOOR(x)); }
-FCD_GPU_FN float fcd_bvh8_warm_radius_sq(float worst) {
-    return FCD_FMAX(FCD_NEXTAFTER(worst), 1.17549435e-38f);
-}
 #undef FCD_FMA
 #undef FCD_FMIN
 #undef FCD_FMAX
 #undef FCD_FLOOR
-#undef FCD_NEXTAFTER
 #endif
 
 /* ---------- Shared Spatial Hashing & Reservoir Sampling ---------- */
@@ -407,38 +397,102 @@ FCD_GPU_FN float fcd_edge_dist_sq_bvh(
     return fcd_dot(diff, diff);
 }
 
-/* ---------- Shared Top-K Register Cache Helpers ---------- */
+/* ---------- Shared Scalar-Register Sorted Top-4 Caches (PR #20) ---------- */
 
-FCD_GPU_FN void fcd_try_insert_topk(
-    uint32_t candId,
-    float d2,
-    FCD_THREAD uint32_t* bestId,
-    FCD_THREAD float* bestD2,
-    FCD_THREAD uint32_t& worstIdx,
-    FCD_THREAD float& worstD2
-) {
-    if (d2 >= worstD2) return;
-    bestId[worstIdx] = candId;
-    bestD2[worstIdx] = d2;
-    uint32_t wIdx = 0u;
-    float wVal = bestD2[0];
-#if defined(__CUDACC__)
-    #pragma unroll
-#endif
-    for (uint32_t k = 1u; k < FCD_CAND_K; ++k) {
-        if (bestD2[k] > wVal) {
-            wVal = bestD2[k];
-            wIdx = k;
+struct FcdStTop4 {
+    uint32_t id0, id1, id2, id3;
+    float d0, d1, d2, d3;
+
+    FCD_GPU_FN void init(float r2) {
+        id0 = FCD_INVALID_ID; id1 = FCD_INVALID_ID; id2 = FCD_INVALID_ID; id3 = FCD_INVALID_ID;
+        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
+    }
+
+    FCD_GPU_FN bool contains(uint32_t id) const {
+        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
+    }
+
+    FCD_GPU_FN void insert(uint32_t id, float dist2) {
+        if (dist2 >= d3) return;
+        if (dist2 < d2) {
+            d3 = d2; id3 = id2;
+            if (dist2 < d1) {
+                d2 = d1; id2 = id1;
+                if (dist2 < d0) {
+                    d1 = d0; id1 = id0;
+                    d0 = dist2; id0 = id;
+                } else {
+                    d1 = dist2; id1 = id;
+                }
+            } else {
+                d2 = dist2; id2 = id;
+            }
+        } else {
+            d3 = dist2; id3 = id;
         }
     }
-    worstIdx = wIdx;
-    worstD2 = wVal;
-}
+};
 
-FCD_GPU_FN bool fcd_already_in_topk(uint32_t candId, FCD_THREAD const uint32_t* bestId) {
-    return (bestId[0] == candId) || (bestId[1] == candId)
-        || (bestId[2] == candId) || (bestId[3] == candId);
-}
+struct FcdStVtTop4 {
+    uint32_t id0, id1, id2, id3;
+    float d0, d1, d2, d3;
+    bool l0, l1, l2, l3;
+
+    FCD_GPU_FN void init(float r2) {
+        id0 = FCD_INVALID_ID; id1 = FCD_INVALID_ID; id2 = FCD_INVALID_ID; id3 = FCD_INVALID_ID;
+        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
+        l0 = false; l1 = false; l2 = false; l3 = false;
+    }
+
+    FCD_GPU_FN bool contains(uint32_t id) const {
+        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
+    }
+
+    FCD_GPU_FN void insert(uint32_t id, float dist2, bool isLocal) {
+        if (dist2 >= d3) return;
+        if (dist2 < d2) {
+            d3 = d2; id3 = id2; l3 = l2;
+            if (dist2 < d1) {
+                d2 = d1; id2 = id1; l2 = l1;
+                if (dist2 < d0) {
+                    d1 = d0; id1 = id0; l1 = l0;
+                    d0 = dist2; id0 = id; l0 = isLocal;
+                } else {
+                    d1 = dist2; id1 = id; l1 = isLocal;
+                }
+            } else {
+                d2 = dist2; id2 = id; l2 = isLocal;
+            }
+        } else {
+            d3 = dist2; id3 = id; l3 = isLocal;
+        }
+    }
+
+    /* CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
+     * in slot 0 so 1-seed Graph-JFA propagates opposing-sheet contacts across tight creases,
+     * while keeping the closest remaining candidate (e.g. a 1-ring crease) in slot 1 for EE scatter. */
+    FCD_GPU_FN void promoteNonLocal() {
+        if (id0 == FCD_INVALID_ID || !l0) return;
+        if (id1 != FCD_INVALID_ID && !l1) {
+            uint32_t ti = id1; float td = d1; bool tl = l1;
+            id1 = id0; d1 = d0; l1 = l0;
+            id0 = ti;  d0 = td; l0 = tl;
+        } else if (id2 != FCD_INVALID_ID && !l2) {
+            uint32_t ti = id2; float td = d2; bool tl = l2;
+            id2 = id1; d2 = d1; l2 = l1;
+            id1 = id0; d1 = d0; l1 = l0;
+            id0 = ti;  d0 = td; l0 = tl;
+        } else if (id3 != FCD_INVALID_ID && !l3) {
+            uint32_t ti = id3; float td = d3; bool tl = l3;
+            id3 = id2; d3 = d2; l3 = l2;
+            id2 = id1; d2 = d1; l2 = l1;
+            id1 = id0; d1 = d0; l1 = l0;
+            id0 = ti;  d0 = td; l0 = tl;
+        }
+    }
+};
+
+/* ---------- Shared BVH8 Top-K Helper ---------- */
 
 FCD_GPU_FN uint32_t fcd_bvh8_worst_idx_4(FCD_THREAD const float* d) {
     const uint32_t w0 = (d[1] > d[0]) ? 1u : 0u;

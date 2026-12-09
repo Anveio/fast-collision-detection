@@ -20,16 +20,6 @@ struct StCflIndirectParams {
     uint _pad2;
 };
 
-struct StPatchParams {
-    uint facePatchCount;
-};
-
-struct PatchWorldData {
-    float4 loMinCos;
-    float4 hiUnused;
-    float4 nBar;
-};
-
 inline float3 readV3(device const float* arr, uint idx) {
     uint o = idx * 3u;
     return float3(arr[o], arr[o + 1u], arr[o + 2u]);
@@ -46,38 +36,6 @@ inline float triangleDistSq(float3 a, float3 b, float3 c, float3 p) {
 inline float closestEdgeEdgeDistSqFast(float3 p1, float3 d1, float a, float invA,
                                        float3 p2, float3 d2, float e, float invE) {
     return fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, invE);
-}
-
-// ---------- Kept for compatibility ----------
-kernel void st_patch_bounds(
-    constant StPatchParams& u [[buffer(0)]],
-    device const float* pos [[buffer(1)]],
-    device const uint* faces [[buffer(2)]],
-    device PatchWorldData* patchWorld [[buffer(3)]],
-    device atomic_uint* activePatchCount [[buffer(4)]],
-    uint fp [[threadgroup_position_in_grid]],
-    uint lid [[thread_index_in_threadgroup]]
-) {
-    if (fp == 0u && lid == 0u) atomic_store_explicit(&activePatchCount[0], 0u, memory_order_relaxed);
-    if (fp >= u.facePatchCount) return;
-    if (lid == 0u) {
-        patchWorld[fp].loMinCos = float4(0.0f);
-        patchWorld[fp].hiUnused = float4(0.0f);
-        patchWorld[fp].nBar = float4(0.0f, 1.0f, 0.0f, 0.0f);
-    }
-}
-
-kernel void st_patch_cull(
-    constant StPatchParams& u [[buffer(0)]],
-    device const PatchWorldData* patchWorld [[buffer(1)]],
-    device const float4* patchRestBounds [[buffer(2)]],
-    device uint* patchActive [[buffer(3)]],
-    device atomic_uint* activePatchCount [[buffer(4)]],
-    uint fp [[thread_position_in_grid]]
-) {
-    if (fp >= u.facePatchCount) return;
-    patchActive[fp] = 1u;
-    atomic_fetch_add_explicit(&activePatchCount[0], 1u, memory_order_relaxed);
 }
 
 // ---------- Kernel 0a/0b: CFL Motion Check + Indirect Hash Trigger (when hashStride > 1 & off-hash) ----------
@@ -154,11 +112,7 @@ inline void fileFaceInBucket(uint f, uint h, uint detectCount,
     if (slot < HASH_SLOTS_VT) {
         faceHashSlots[h * 8u + slot] = f;
     } else if (!extra) {
-        uint x = f ^ (detectCount * 2654435761u);
-        x ^= x >> 16u;
-        x *= 2246822519u;
-        x ^= x >> 13u;
-        uint r = x % (slot + 1u);
+        uint r = fcd_st_reservoir_slot(f, detectCount, slot);
         if (r < HASH_SLOTS_VT) {
             faceHashSlots[h * 8u + r] = f;
         }
@@ -240,98 +194,8 @@ inline bool isDirectNeighbor(uint target, thread const DirectNeighbors& ring) {
     return any(ring.first == target) || any(ring.second == target);
 }
 
-struct StTop4 {
-    uint id0, id1, id2, id3;
-    float d0, d1, d2, d3;
-
-    inline void init(float r2) {
-        id0 = INVALID_ID; id1 = INVALID_ID; id2 = INVALID_ID; id3 = INVALID_ID;
-        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
-    }
-
-    inline bool contains(uint id) const {
-        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
-    }
-
-    inline void insert(uint id, float dist2) {
-        if (dist2 >= d3) return;
-        if (dist2 < d2) {
-            d3 = d2; id3 = id2;
-            if (dist2 < d1) {
-                d2 = d1; id2 = id1;
-                if (dist2 < d0) {
-                    d1 = d0; id1 = id0;
-                    d0 = dist2; id0 = id;
-                } else {
-                    d1 = dist2; id1 = id;
-                }
-            } else {
-                d2 = dist2; id2 = id;
-            }
-        } else {
-            d3 = dist2; id3 = id;
-        }
-    }
-};
-
-struct StVtTop4 {
-    uint id0, id1, id2, id3;
-    float d0, d1, d2, d3;
-    bool l0, l1, l2, l3;
-
-    inline void init(float r2) {
-        id0 = INVALID_ID; id1 = INVALID_ID; id2 = INVALID_ID; id3 = INVALID_ID;
-        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
-        l0 = false; l1 = false; l2 = false; l3 = false;
-    }
-
-    inline bool contains(uint id) const {
-        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
-    }
-
-    inline void insert(uint id, float dist2, bool isLocal) {
-        if (dist2 >= d3) return;
-        if (dist2 < d2) {
-            d3 = d2; id3 = id2; l3 = l2;
-            if (dist2 < d1) {
-                d2 = d1; id2 = id1; l2 = l1;
-                if (dist2 < d0) {
-                    d1 = d0; id1 = id0; l1 = l0;
-                    d0 = dist2; id0 = id; l0 = isLocal;
-                } else {
-                    d1 = dist2; id1 = id; l1 = isLocal;
-                }
-            } else {
-                d2 = dist2; id2 = id; l2 = isLocal;
-            }
-        } else {
-            d3 = dist2; id3 = id; l3 = isLocal;
-        }
-    }
-
-    // CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
-    // in slot 0 so 1-seed Graph-JFA propagates opposing-sheet contacts across tight creases,
-    // while keeping the closest remaining candidate (e.g. a 1-ring crease) in slot 1 for EE scatter.
-    inline void promoteNonLocal() {
-        if (id0 == INVALID_ID || !l0) return;
-        if (id1 != INVALID_ID && !l1) {
-            uint ti = id1; float td = d1; bool tl = l1;
-            id1 = id0; d1 = d0; l1 = l0;
-            id0 = ti;  d0 = td; l0 = tl;
-        } else if (id2 != INVALID_ID && !l2) {
-            uint ti = id2; float td = d2; bool tl = l2;
-            id2 = id1; d2 = d1; l2 = l1;
-            id1 = id0; d1 = d0; l1 = l0;
-            id0 = ti;  d0 = td; l0 = tl;
-        } else if (id3 != INVALID_ID && !l3) {
-            uint ti = id3; float td = d3; bool tl = l3;
-            id3 = id2; d3 = d2; l3 = l2;
-            id2 = id1; d2 = d1; l2 = l1;
-            id1 = id0; d1 = d0; l1 = l0;
-            id0 = ti;  d0 = td; l0 = tl;
-        }
-    }
-};
+typedef FcdStTop4 StTop4;
+typedef FcdStVtTop4 StVtTop4;
 
 inline void evalFaceCand(
     uint v, float3 p, thread const DirectNeighbors& ring, uint f,
