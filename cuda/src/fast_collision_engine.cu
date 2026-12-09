@@ -74,6 +74,8 @@ public:
     uint32_t* d_edges = nullptr;
     uint32_t* d_vertGraph8 = nullptr;
     uint4*    d_vertAdj8 = nullptr;
+    uint4*    d_vertAdj8Compact = nullptr;
+    bool      canCompactVertAdj8 = false;
     uint32_t* d_faceAdj4 = nullptr;
     uint32_t* d_faceEdges = nullptr;
     uint32_t* d_edgeAdj8 = nullptr;
@@ -93,8 +95,10 @@ public:
     uint32_t* d_eeRevA = nullptr;
     uint32_t* d_eeRevB = nullptr;
     float4*   d_stPrevPos4 = nullptr;
-    uint32_t* d_stCflFlag = nullptr;
     uint32_t* d_stDoHashFlag = nullptr;
+    uint32_t* d_stLongState = nullptr;
+    uint32_t* d_stLongEdgeQueue = nullptr;
+    bool      stHashStateMayBeSet = false;
 
     // BVH8 state buffers
     Bvh8CudaParams bvh8FaceU{};
@@ -196,6 +200,38 @@ public:
         }
         d_vertAdj8 = uploadDevice(vertAdj4);
 
+        canCompactVertAdj8 = true;
+        std::vector<uint4> vertAdjCompact(std::max<size_t>(1, v), make_uint4(0x80008000u, 0x80008000u, 0x80008000u, 0x80008000u));
+        auto packI16Pair = [](int16_t a, int16_t b) -> uint32_t {
+            return static_cast<uint32_t>(static_cast<uint16_t>(a))
+                 | (static_cast<uint32_t>(static_cast<uint16_t>(b)) << 16u);
+        };
+        for (uint32_t i = 0; i < v && canCompactVertAdj8; ++i) {
+            int16_t d[8];
+            const size_t base = static_cast<size_t>(i) * 8;
+            for (uint32_t k = 0; k < 8u; ++k) {
+                const uint32_t nb = mesh.vertAdj8[base + k];
+                if (nb == INVALID_ID) {
+                    d[k] = static_cast<int16_t>(-32768);
+                } else {
+                    const int64_t diff = static_cast<int64_t>(nb) - static_cast<int64_t>(i);
+                    if (diff < -32767 || diff > 32767) {
+                        canCompactVertAdj8 = false;
+                        break;
+                    }
+                    d[k] = static_cast<int16_t>(diff);
+                }
+            }
+            if (canCompactVertAdj8) {
+                vertAdjCompact[i] = make_uint4(
+                    packI16Pair(d[0], d[1]), packI16Pair(d[2], d[3]),
+                    packI16Pair(d[4], d[5]), packI16Pair(d[6], d[7]));
+            }
+        }
+        if (canCompactVertAdj8) {
+            d_vertAdj8Compact = uploadDevice(vertAdjCompact);
+        }
+
         // ST-kNN buffers
         const uint32_t hb = fcd_core_choose_hash_buckets(f, e);
         hashBuckets = hb;
@@ -215,9 +251,11 @@ public:
         d_eeRevA        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
         d_eeRevB        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
         d_stPrevPos4    = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
-        d_stCflFlag     = allocZeroDevice<uint32_t>(1);
-        // [0] CFL refresh flag, [1] step of the last hash build, [2] that build's 1/cell (bits).
-        d_stDoHashFlag  = allocZeroDevice<uint32_t>(4);
+        // [0..1] ping-pong CFL refresh flags, [2] step of last hash build, [3] its 1/cell (bits).
+        d_stDoHashFlag    = allocZeroDevice<uint32_t>(4);
+        // [0] long-edge queue count, [1] warp work-stealing cursor.
+        d_stLongState     = allocZeroDevice<uint32_t>(2);
+        d_stLongEdgeQueue = allocDevice<uint32_t>(std::max<uint32_t>(1u, e));
 
         // BVH8 layout + component-aware spatial-median ordering (shared C++17 core)
         uint32_t fTotalNodes = 1u, eTotalNodes = 1u;
@@ -323,7 +361,8 @@ public:
             !d_stFaceGeo || !d_stEdgeGeo ||
             !d_vtCandA || !d_vtCandB || !d_eeCandA || !d_eeCandB ||
             !d_vtRevA || !d_vtRevB || !d_eeRevA || !d_eeRevB ||
-            !d_stPrevPos4 || !d_stCflFlag || !d_stDoHashFlag ||
+            !d_stPrevPos4 || !d_stDoHashFlag ||
+            !d_stLongState || !d_stLongEdgeQueue || (canCompactVertAdj8 && !d_vertAdj8Compact) ||
             !d_bvh8FaceVerts || !d_bvh8EdgeVerts || !d_bvh8VertOrder ||
             !d_bvh8FaceNodes || !d_bvh8EdgeNodes ||
             !d_bvh8Pos4A || !d_bvh8Pos4B || !d_bvh8PredPos4 || !d_bvh8FastFlag ||
@@ -352,6 +391,7 @@ public:
         cudaFree(d_edges);
         cudaFree(d_vertGraph8);
         cudaFree(d_vertAdj8);
+        cudaFree(d_vertAdj8Compact);
         cudaFree(d_faceAdj4);
         cudaFree(d_faceEdges);
         cudaFree(d_edgeAdj8);
@@ -369,8 +409,9 @@ public:
         cudaFree(d_eeRevA);
         cudaFree(d_eeRevB);
         cudaFree(d_stPrevPos4);
-        cudaFree(d_stCflFlag);
         cudaFree(d_stDoHashFlag);
+        cudaFree(d_stLongState);
+        cudaFree(d_stLongEdgeQueue);
         cudaFree(d_bvh8FaceVerts);
         cudaFree(d_bvh8EdgeVerts);
         cudaFree(d_bvh8EdgeChildMaxIDs);
@@ -426,9 +467,9 @@ public:
         cudaMemsetAsync(d_eeRevB, 0xFF, eeBytes, stream);
         cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream);
         cudaMemsetAsync(d_bvh8FastFlag, 0, sizeof(uint32_t), stream);
-        cudaMemsetAsync(d_stCflFlag, 0, sizeof(uint32_t), stream);
         cudaMemsetAsync(d_stDoHashFlag, 0, 4 * sizeof(uint32_t), stream);
         cudaStreamSynchronize(stream);
+        stHashStateMayBeSet = false;
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;
         stepCounter = 0u;
@@ -550,6 +591,13 @@ public:
             &stU, &pingIdx, &cflCheckInt
         );
         const bool cflCheck = (cflCheckInt != 0);
+        bool forgetBuild = false;
+        if (stU.doHash != 0u || cflCheck) {
+            stHashStateMayBeSet = true;
+        } else if (stHashStateMayBeSet) {
+            forgetBuild = true;
+            stHashStateMayBeSet = false;
+        }
         const bool ping = (pingIdx == 0u);
         const uint32_t* vtIn     = ping ? d_vtCandA : d_vtCandB;
         uint32_t*       vtOut    = ping ? d_vtCandB : d_vtCandA;
@@ -560,11 +608,15 @@ public:
         uint32_t*       eeRevIn  = ping ? d_eeRevA : d_eeRevB;
         uint32_t*       eeRevOut = ping ? d_eeRevB : d_eeRevA;
 
+        const void* stAdjPtr = canCompactVertAdj8
+            ? static_cast<const void*>(d_vertAdj8Compact)
+            : static_cast<const void*>(d_vertAdj8);
         const cudaError_t err = launchStKnn(
-            stU, cflCheck,
-            d_pos, d_stPrevPos4, d_stCflFlag, d_stDoHashFlag,
+            stU, cflCheck, forgetBuild, canCompactVertAdj8,
+            d_pos, d_stPrevPos4, d_stDoHashFlag,
+            d_stLongState, d_stLongEdgeQueue,
             d_faces, d_edges,
-            d_vertGraph8, d_vertAdj8, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
+            d_vertGraph8, stAdjPtr, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
             d_faceHashCount, d_faceHashSlots,
             d_stFaceGeo, d_stEdgeGeo,
             vtIn, vtOut, eeIn, eeOut,

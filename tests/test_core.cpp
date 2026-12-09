@@ -144,7 +144,7 @@ static void testConfigAndScheduling() {
 
     EXPECT_TRUE(fcd_core_choose_hash_buckets(100, 150) == 16384u);
     EXPECT_TRUE(fcd_core_choose_hash_buckets(20000, 30000) == 32768u);
-    EXPECT_TRUE(fcd_core_choose_hash_buckets(200000, 300000) == 131072u);
+    EXPECT_TRUE(fcd_core_choose_hash_buckets(200000, 300000) == 65536u);
 
     // PR #17 density-aware hash cell size: max(0.75*qR + 0.65*avgEdgeLen, avgEdgeLen).
     EXPECT_NEAR(fcd_core_compute_st_inv_hash_cell(0.0075f, 0.005f),

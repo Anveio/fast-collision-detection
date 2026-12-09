@@ -53,11 +53,26 @@ final class CollisionPipelines {
         return out.joined(separator: "\n")
     }
     let psoStCflCheck: MTLComputePipelineState
-    let psoStCflPrepare: MTLComputePipelineState
+    let psoStCflCheckRemap: MTLComputePipelineState
     let psoStClear: MTLComputePipelineState
+    let psoStClearRemap: MTLComputePipelineState
     let psoStPackInsert: MTLComputePipelineState
-    let psoStVt: MTLComputePipelineState
-    let psoStEe: MTLComputePipelineState
+    // Indexed by (alwaysHash ? 4 : 0) | (remap ? 2 : 0) | (compactTopo ? 1 : 0).
+    private let psoStVtTable: [MTLComputePipelineState]
+    private let psoStEeTable: [MTLComputePipelineState]
+    private let psoStEeLongTable: [MTLComputePipelineState]
+
+    func psoStVt(doHash: Bool, remap: Bool, compact: Bool) -> MTLComputePipelineState {
+        psoStVtTable[(doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
+    }
+
+    func psoStEe(doHash: Bool, remap: Bool, compact: Bool) -> MTLComputePipelineState {
+        psoStEeTable[(doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
+    }
+
+    func psoStEeLong(doHash: Bool, remap: Bool, compact: Bool) -> MTLComputePipelineState {
+        psoStEeLongTable[(doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
+    }
     let psoBvh8RefitBothBottom: MTLComputePipelineState
     let psoBvh8RefitBothUpper: MTLComputePipelineState
     let psoBvh8QueryBoth: MTLComputePipelineState
@@ -102,12 +117,41 @@ final class CollisionPipelines {
         let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
         let gridLib = try device.makeLibrary(source: gridSrc, options: opts)
 
-        psoStCflCheck   = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_cfl_check")!)
-        psoStCflPrepare = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_cfl_prepare")!)
-        psoStClear      = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_clear_hash")!)
-        psoStPackInsert = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_pack_insert_hash")!)
-        psoStVt         = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_prop_vt")!)
-        psoStEe         = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_prop_ee")!)
+        func makeStPso(_ name: String, alwaysHash: Bool, remap: Bool, compactTopo: Bool) throws -> MTLComputePipelineState {
+            let fcv = MTLFunctionConstantValues()
+            var h = alwaysHash
+            var r = remap
+            var c = compactTopo
+            fcv.setConstantValue(&h, type: .bool, index: 0)
+            fcv.setConstantValue(&r, type: .bool, index: 1)
+            fcv.setConstantValue(&c, type: .bool, index: 2)
+            let fn = try stLib.makeFunction(name: name, constantValues: fcv)
+            return try device.makeComputePipelineState(function: fn)
+        }
+
+        psoStCflCheck      = try makeStPso("st_cfl_check", alwaysHash: false, remap: false, compactTopo: false)
+        psoStCflCheckRemap = try makeStPso("st_cfl_check", alwaysHash: false, remap: true,  compactTopo: false)
+        psoStClear         = try makeStPso("st_clear_hash", alwaysHash: false, remap: false, compactTopo: false)
+        psoStClearRemap    = try makeStPso("st_clear_hash", alwaysHash: false, remap: true,  compactTopo: false)
+        psoStPackInsert    = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_pack_insert_hash")!)
+
+        var vtPsos: [MTLComputePipelineState] = []
+        var eePsos: [MTLComputePipelineState] = []
+        var eeLongPsos: [MTLComputePipelineState] = []
+        vtPsos.reserveCapacity(8)
+        eePsos.reserveCapacity(8)
+        eeLongPsos.reserveCapacity(8)
+        for idx in 0..<8 {
+            let alwaysHash  = (idx & 4) != 0
+            let remap       = (idx & 2) != 0
+            let compactTopo = (idx & 1) != 0
+            vtPsos.append(try makeStPso("st_prop_vt", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
+            eePsos.append(try makeStPso("st_prop_ee", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
+            eeLongPsos.append(try makeStPso("st_prop_ee_long", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
+        }
+        psoStVtTable = vtPsos
+        psoStEeTable = eePsos
+        psoStEeLongTable = eeLongPsos
 
         psoBvh8RefitBothBottom   = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_bottom")!)
         psoBvh8RefitBothUpper    = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_upper")!)

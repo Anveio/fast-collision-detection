@@ -47,6 +47,21 @@ FcdCoreMeshView fcd_core_mesh_view(const FcdCoreMesh* mesh);
 
 void fcd_core_mesh_destroy(FcdCoreMesh* mesh);
 
+/* Build edgeAdj8 from rest geometry with a configurable high-valence search threshold.
+ * out_edge_adj8: uint32_t[edge_count * 8]. */
+void fcd_core_build_edge_adj8(
+    const float* rest_positions,
+    uint32_t vertex_count,
+    const uint32_t* faces,
+    uint32_t face_count,
+    const uint32_t* edges,
+    uint32_t edge_count,
+    const uint32_t* face_edges,
+    int32_t edges_may_repeat,
+    uint32_t wide_degree,
+    uint32_t* out_edge_adj8
+);
+
 /* Build component-aware spatial-median 8-way BVH8 primitive ordering.
  * centroids_xyz: float[count * 3], comp_ids: uint32_t[count], out_order: uint32_t[count]. */
 void fcd_core_build_bvh8_order(
@@ -114,7 +129,7 @@ static inline uint32_t fcd_core_resolve_max_pairs(
 static inline uint32_t fcd_core_choose_hash_buckets(uint32_t face_count, uint32_t edge_count) {
     const uint32_t target = (face_count > edge_count) ? face_count : edge_count;
     uint32_t hb = 16384u;
-    while (hb < target && hb < 131072u) hb <<= 1u;
+    while (hb < target && hb < 65536u) hb <<= 1u;
     return hb;
 }
 

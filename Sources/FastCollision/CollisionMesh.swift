@@ -119,4 +119,40 @@ public struct CollisionMesh {
         }
         return order
     }
+
+    static func buildEdgeAdj8(
+        restPositions: [Float],
+        faces: [UInt32],
+        edges: [UInt32],
+        faceEdges: [UInt32],
+        vertexCount: Int,
+        edgesMayRepeat: Bool,
+        wideDegree: Int = 32
+    ) -> [UInt32] {
+        let eCount = edges.count / 2
+        guard eCount > 0 else { return [] }
+        let fCount = faces.count / 3
+        let wd = UInt32(clamping: max(0, wideDegree))
+        var out = [UInt32](repeating: UInt32.max, count: eCount * 8)
+        restPositions.withUnsafeBufferPointer { posBuf in
+            faces.withUnsafeBufferPointer { faceBuf in
+                edges.withUnsafeBufferPointer { edgeBuf in
+                    faceEdges.withUnsafeBufferPointer { feBuf in
+                        out.withUnsafeMutableBufferPointer { outBuf in
+                            fcd_core_build_edge_adj8(
+                                posBuf.baseAddress, UInt32(vertexCount),
+                                faceBuf.baseAddress, UInt32(fCount),
+                                edgeBuf.baseAddress, UInt32(eCount),
+                                feBuf.baseAddress,
+                                edgesMayRepeat ? 1 : 0,
+                                wd,
+                                outBuf.baseAddress
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
 }

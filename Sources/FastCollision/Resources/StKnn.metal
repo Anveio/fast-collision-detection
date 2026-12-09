@@ -9,20 +9,30 @@ constant uint CAND_K = FCD_CAND_K;
 constant uint HASH_SLOTS_VT = FCD_HASH_SLOTS_VT;
 constant float LOCAL_CREASE_R2 = FCD_LOCAL_CREASE_R2;
 
+// Compile-time specializations bound by CollisionPipelines.swift:
+//   0: kAlwaysHash  — hash is guaranteed active this substep (strips off-hash/CFL branches)
+//   1: kRemap       — buffers are physically re-indexed in Morton order
+//   2: kCompactTopo — vertAdj8/vertGraph8/faceAdj4/edgeAdj8 are stored as Int16 signed deltas from self
+constant bool kAlwaysHash  [[function_constant(0)]];
+constant bool kRemap       [[function_constant(1)]];
+constant bool kCompactTopo [[function_constant(2)]];
+
 typedef FcdStParams StMetalParams;
 typedef FcdStFaceGeo StFaceGeo;
 typedef FcdStEdgeGeo StEdgeGeo;
-
-struct StCflIndirectParams {
-    uint clearTg;
-    uint forgetBuild;   // also drop the record of the last hash build (hashing was switched off)
-    uint _pad1;
-    uint _pad2;
-};
+typedef FcdStTop4 StTop4;
+typedef FcdStVtTop4 StVtTop4;
 
 inline float3 readV3(device const float* arr, uint idx) {
     uint o = idx * 3u;
     return float3(arr[o], arr[o + 1u], arr[o + 2u]);
+}
+
+inline void writeV3(device float* arr, uint idx, float3 p) {
+    uint o = idx * 3u;
+    arr[o] = p.x;
+    arr[o + 1u] = p.y;
+    arr[o + 2u] = p.z;
 }
 
 inline uint hashCell3(int3 c, uint mask) {
@@ -38,56 +48,77 @@ inline float closestEdgeEdgeDistSqFast(float3 p1, float3 d1, float a, float invA
     return fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, invE);
 }
 
-// ---------- Kernel 0a/0b: CFL Motion Check + Indirect Hash Trigger (when hashStride > 1 & off-hash) ----------
+// ---------- Kernel 0: Fused Ping-Pong CFL Motion Check + Indirect-Args Write (+ Morton Pos Gather) ----------
 kernel void st_cfl_check(
     constant StMetalParams& u [[buffer(0)]],
     device const float* pos [[buffer(1)]],
     device const float4* prevPos4 [[buffer(2)]],
-    device atomic_uint* cflFlag [[buffer(3)]],
+    device atomic_uint* doHashFlag [[buffer(3)]],
     device atomic_uint* pairCounts [[buffer(4)]],
-    uint v [[thread_position_in_grid]]
+    device atomic_uint* indirectArgs [[buffer(5)]],
+    device float* stPos [[buffer(6), function_constant(kRemap)]],
+    device const uint* vertPerm [[buffer(7), function_constant(kRemap)]],
+    uint v [[thread_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]
 ) {
+    uint slot = u.detectCount & 1u;
     if (v == 0u) {
+        uint next = 1u - slot;
         atomic_store_explicit(&pairCounts[0], 0u, memory_order_relaxed);
         atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
+        atomic_store_explicit(&doHashFlag[next], 0u, memory_order_relaxed);
+        atomic_store_explicit(&indirectArgs[next * 4u], 0u, memory_order_relaxed);
+        atomic_store_explicit(&indirectArgs[(2u + next) * 4u], 0u, memory_order_relaxed);
     }
-    if (v >= u.vertexCount) return;
-    float3 p = readV3(pos, v);
-    float3 dp = p - prevPos4[v].xyz;
-    if (dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius) {
-        atomic_store_explicit(&cflFlag[0], 1u, memory_order_relaxed);
+    bool moved = false;
+    if (v < u.vertexCount) {
+        uint srcV = kRemap ? vertPerm[v] : v;
+        float3 p = readV3(pos, srcV);
+        if (kRemap) {
+            writeV3(stPos, v, p);
+        }
+        float3 dp = p - prevPos4[v].xyz;
+        moved = (dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius);
+    }
+    if (simd_any(moved) && lane == 0u) {
+        uint clearTg = (((u.hashBuckets + 3u) >> 2u) + 255u) >> 8u;
+        atomic_store_explicit(&doHashFlag[slot], 1u, memory_order_relaxed);
+        atomic_store_explicit(&indirectArgs[slot * 4u], clearTg, memory_order_relaxed);
     }
 }
 
-kernel void st_cfl_prepare(
-    constant StCflIndirectParams& cflU [[buffer(0)]],
-    device atomic_uint* cflFlag [[buffer(1)]],
-    device uint* doHashFlag [[buffer(2)]],
-    device uint4* indirectArgs [[buffer(3)]]
-) {
-    uint fast = atomic_load_explicit(&cflFlag[0], memory_order_relaxed);
-    atomic_store_explicit(&cflFlag[0], 0u, memory_order_relaxed);
-    doHashFlag[0] = fast;
-    if (cflU.forgetBuild != 0u) {
-        doHashFlag[1] = 0u;
-        doHashFlag[2] = 0u;
-    }
-    indirectArgs[0] = uint4(fast ? cflU.clearTg : 0u, 1u, 1u, 0u);
-}
-
-// ---------- Kernel 1: Clear pair counters + direct-slot hash counts (when effDoHash != 0) ----------
+// ---------- Kernel 1: Clear pair counters + direct-slot hash counts (+ Morton Pos Gather) ----------
 kernel void st_clear_hash(
     constant StMetalParams& u [[buffer(0)]],
     device uint* faceHashCount [[buffer(1)]],
     device atomic_uint* pairCounts [[buffer(2)]],
-    device const uint* doHashFlag [[buffer(3)]],
+    device atomic_uint* doHashFlag [[buffer(3)]],
+    device atomic_uint* indirectArgs [[buffer(4)]],
+    device const float* pos [[buffer(5), function_constant(kRemap)]],
+    device float* stPos [[buffer(6), function_constant(kRemap)]],
+    device const uint* vertPerm [[buffer(7), function_constant(kRemap)]],
+    constant uint& forgetBuild [[buffer(8)]],
     uint gid [[thread_position_in_grid]]
 ) {
+    uint slot = u.detectCount & 1u;
     if (gid == 0u) {
+        uint next = 1u - slot;
         atomic_store_explicit(&pairCounts[0], 0u, memory_order_relaxed);
         atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
+        atomic_store_explicit(&doHashFlag[next], 0u, memory_order_relaxed);
+        atomic_store_explicit(&indirectArgs[next * 4u], 0u, memory_order_relaxed);
+        atomic_store_explicit(&indirectArgs[(2u + next) * 4u], 0u, memory_order_relaxed);
+        if (forgetBuild != 0u) {
+            atomic_store_explicit(&doHashFlag[slot], 0u, memory_order_relaxed);
+            atomic_store_explicit(&doHashFlag[2], 0u, memory_order_relaxed);
+            atomic_store_explicit(&doHashFlag[3], 0u, memory_order_relaxed);
+            atomic_store_explicit(&indirectArgs[slot * 4u], 0u, memory_order_relaxed);
+        }
     }
-    if (u.doHash == 0u && doHashFlag[0] == 0u) return;
+    if (kRemap && gid < u.vertexCount) {
+        writeV3(stPos, gid, readV3(pos, vertPerm[gid]));
+    }
+    if (u.doHash == 0u && atomic_load_explicit(&doHashFlag[slot], memory_order_relaxed) == 0u) return;
     uint idx = gid * 4u;
     if (idx + 3u < u.hashBuckets) {
         *(device uint4*)(faceHashCount + idx) = uint4(0u);
@@ -101,8 +132,8 @@ kernel void st_clear_hash(
 }
 
 // Faces spanning more cells than this on one axis are filed in every cell their bounds touch,
-// up to WIDE_FACE_MAX_CELLS cells (beyond that, centroid only). Those extra entries only take
-// free slots (extra = true): they never displace a face filed under its own centroid.
+// up to WIDE_FACE_MAX_CELLS cells (beyond that, centroid only). Extra entries only take
+// free slots so they never displace a face filed under its own centroid.
 constant int WIDE_FACE_SPAN = 2;
 constant uint WIDE_FACE_MAX_CELLS = 4096u;
 
@@ -119,10 +150,7 @@ inline void fileFaceInBucket(uint f, uint h, uint detectCount,
     }
 }
 
-// ---------- Kernel 2: Per-Step Geometry Records + Lossy Rotating Direct-Slot Face Sampler ----------
-// Dispatched on every step over max(faceCount, edgeCount) threads. The records are always
-// rewritten; a face is filed in the hash only when this step refreshes it (u.doHash, or the
-// CFL trigger in doHashFlag).
+// ---------- Kernel 2: Per-Step Geometry Records + Cooperative Wide-Face Filing + Long-Edge Queue ----------
 kernel void st_pack_insert_hash(
     constant StMetalParams& u [[buffer(0)]],
     device const float* pos [[buffer(1)]],
@@ -132,24 +160,48 @@ kernel void st_pack_insert_hash(
     device const uint* edges [[buffer(5)]],
     device StFaceGeo* faceGeo [[buffer(6)]],
     device StEdgeGeo* edgeGeo [[buffer(7)]],
-    device uint* hashState [[buffer(8)]],   // [0] CFL refresh flag, [1] step of the last build, [2] its 1/cell (bits)
-    uint gid [[thread_position_in_grid]]
+    device uint* hashState [[buffer(8)]],   // [0..1] ping-pong CFL flags, [2] step of last build, [3] its 1/cell (bits)
+    device uint* longEdgeQueue [[buffer(9)]],
+    device atomic_uint* indirectArgs [[buffer(10)]],
+    uint gid [[thread_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]
 ) {
-    bool refresh = (u.doHash != 0u) || (hashState[0] != 0u);
+    uint cflSlot = u.detectCount & 1u;
+    bool refresh = (u.doHash != 0u) || (hashState[cflSlot] != 0u);
     if (gid == 0u && refresh) {
-        hashState[1] = u.detectCount;
-        hashState[2] = as_type<uint>(u.invHashCell);
+        hashState[2] = u.detectCount;
+        hashState[3] = as_type<uint>(u.invHashCell);
     }
+    bool isLong = false;
     if (gid < u.edgeCount) {
         uint eo = gid * 2u;
         uint v0 = edges[eo], v1 = edges[eo + 1u];
+        float3 p0 = readV3(pos, v0);
+        float3 p1 = readV3(pos, v1);
         StEdgeGeo g;
-        g.p0 = float4(readV3(pos, v0), as_type<float>(v0));
-        g.p1 = float4(readV3(pos, v1), as_type<float>(v1));
+        g.p0 = float4(p0, as_type<float>(v0));
+        g.p1 = float4(p1, as_type<float>(v1));
         edgeGeo[gid] = g;
+        float3 d1 = p1 - p0;
+        isLong = dot(d1, d1) > 4.0f * (u.queryRadius * u.queryRadius);
     }
+    if (simd_any(isLong)) {
+        uint mask = uint(simd_vote::vote_t(simd_ballot(isLong)));
+        uint base = 0u;
+        if (lane == 0u) {
+            base = atomic_fetch_add_explicit(&indirectArgs[(2u + cflSlot) * 4u], popcount(mask), memory_order_relaxed);
+        }
+        base = simd_broadcast_first(base);
+        if (isLong) {
+            uint ofs = popcount(mask & ((1u << lane) - 1u));
+            longEdgeQueue[base + ofs] = gid;
+        }
+    }
+
+    bool wide = false;
+    uint f = gid;
+    int3 cell(0), lo(0), span(0);
     if (gid < u.faceCount) {
-        uint f = gid;
         uint fo = f * 3u;
         uint la = faces[fo], lb = faces[fo + 1u], lc = faces[fo + 2u];
         float3 a = readV3(pos, la);
@@ -161,30 +213,52 @@ kernel void st_pack_insert_hash(
         g.c = float4(c, as_type<float>(lc));
         faceGeo[f] = g;
 
-        if (!refresh) return;
-        float3 cent = (a + b + c) * (1.0f / 3.0f);
-        int3 cell = int3(floor(cent * u.invHashCell));
-        // A face is filed under its centroid's cell. A face wider than WIDE_FACE_SPAN cells on
-        // some axis would then be invisible from most of its own area (a coarse mesh over a fine
-        // one, where the cell follows the fine mesh), so file it in every cell its bounds touch.
-        int3 lo = int3(floor(min(a, min(b, c)) * u.invHashCell));
-        int3 hi = int3(floor(max(a, max(b, c)) * u.invHashCell));
-        int3 span = hi - lo + 1;
-        bool wide = max(span.x, max(span.y, span.z)) > WIDE_FACE_SPAN
-                 && uint(span.x) * uint(span.y) * uint(span.z) <= WIDE_FACE_MAX_CELLS;
-        int3 c0 = wide ? lo : cell;
-        int3 c1 = wide ? hi : cell;
-        for (int z = c0.z; z <= c1.z; z++)
-        for (int y = c0.y; y <= c1.y; y++)
-        for (int x = c0.x; x <= c1.x; x++) {
-            bool home = all(int3(x, y, z) == cell);
-            fileFaceInBucket(f, hashCell3(int3(x, y, z), u.hashMask), u.detectCount, faceHashCount, faceHashSlots, !home);
+        if (refresh) {
+            float3 cent = (a + b + c) * (1.0f / 3.0f);
+            cell = int3(floor(cent * u.invHashCell));
+            lo = int3(floor(min(a, min(b, c)) * u.invHashCell));
+            int3 hi = int3(floor(max(a, max(b, c)) * u.invHashCell));
+            span = hi - lo + 1;
+            wide = max(span.x, max(span.y, span.z)) > WIDE_FACE_SPAN
+                && uint(span.x) * uint(span.y) * uint(span.z) <= WIDE_FACE_MAX_CELLS;
+            if (!wide) {
+                fileFaceInBucket(f, hashCell3(cell, u.hashMask), u.detectCount, faceHashCount, faceHashSlots, false);
+            }
+        }
+    }
+
+    if (simd_any(wide)) {
+        uint wideMask = uint(simd_vote::vote_t(simd_ballot(wide)));
+        while (wideMask != 0u) {
+            uint src = ctz(wideMask);
+            wideMask &= (wideMask - 1u);
+            uint wf = simd_shuffle(f, ushort(src));
+            int lx = simd_shuffle(lo.x, ushort(src));
+            int ly = simd_shuffle(lo.y, ushort(src));
+            int lz = simd_shuffle(lo.z, ushort(src));
+            int sx = simd_shuffle(span.x, ushort(src));
+            int sy = simd_shuffle(span.y, ushort(src));
+            int sz = simd_shuffle(span.z, ushort(src));
+            int cx = simd_shuffle(cell.x, ushort(src));
+            int cy = simd_shuffle(cell.y, ushort(src));
+            int cz = simd_shuffle(cell.z, ushort(src));
+            uint sxy = uint(sx) * uint(sy);
+            uint total = sxy * uint(sz);
+            for (uint idx = lane; idx < total; idx += 32u) {
+                uint iz = idx / sxy;
+                uint rem = idx - iz * sxy;
+                uint iy = rem / uint(sx);
+                uint ix = rem - iy * uint(sx);
+                int x = lx + int(ix), y = ly + int(iy), z = lz + int(iz);
+                bool home = (x == cx && y == cy && z == cz);
+                fileFaceInBucket(wf, hashCell3(int3(x, y, z), u.hashMask), u.detectCount,
+                                 faceHashCount, faceHashSlots, !home);
+            }
         }
     }
 }
 
-
-// vertAdj8 stores direct mesh neighbors. vertGraph8 also includes propagation jumps.
+// 1-ring vertex adjacency decoded once per active query from either Int16 deltas or UInt32 IDs.
 struct DirectNeighbors {
     uint4 first;
     uint4 second;
@@ -194,8 +268,38 @@ inline bool isDirectNeighbor(uint target, thread const DirectNeighbors& ring) {
     return any(ring.first == target) || any(ring.second == target);
 }
 
-typedef FcdStTop4 StTop4;
-typedef FcdStVtTop4 StVtTop4;
+inline uint decodeDelta16(short d, uint base) {
+    return (d == -32768) ? INVALID_ID : uint(int(base) + int(d));
+}
+
+inline uint4 decodeDelta16x4(short4 d, uint base) {
+    return select(uint4(int4(int(base)) + int4(d)), uint4(INVALID_ID), d == short4(-32768));
+}
+
+inline DirectNeighbors loadVertAdj8(device const uint* raw, uint baseV) {
+    if (kCompactTopo) {
+        device const short4* p = (device const short4*)raw;
+        return DirectNeighbors{ decodeDelta16x4(p[baseV * 2u], baseV),
+                                decodeDelta16x4(p[baseV * 2u + 1u], baseV) };
+    }
+    return ((device const DirectNeighbors*)raw)[baseV];
+}
+
+inline uint loadAdj8Elem(device const uint* raw, uint baseIdx, uint k) {
+    if (kCompactTopo) {
+        short d = ((device const short*)raw)[baseIdx * 8u + k];
+        return decodeDelta16(d, baseIdx);
+    }
+    return raw[baseIdx * 8u + k];
+}
+
+inline uint4 loadFaceAdj4(device const uint* raw, uint f) {
+    if (kCompactTopo) {
+        short4 d = ((device const short4*)raw)[f];
+        return decodeDelta16x4(d, f);
+    }
+    return ((device const uint4*)raw)[f];
+}
 
 inline void evalFaceCand(
     uint v, float3 p, thread const DirectNeighbors& ring, uint f,
@@ -213,14 +317,15 @@ inline void evalFaceCand(
     if (gap2 >= top.d3) return;
     float d2 = triangleDistSq(g.a.xyz, g.b.xyz, g.c.xyz, p);
     if (d2 < top.d3) {
-        // Only a candidate entering Top-4 can be rejected by the crease guard.
-        bool isLocal = isDirectNeighbor(la, ring) || isDirectNeighbor(lb, ring) || isDirectNeighbor(lc, ring);
+        bool isLocal = isDirectNeighbor(la, ring)
+                    || isDirectNeighbor(lb, ring)
+                    || isDirectNeighbor(lc, ring);
         if (isLocal && d2 >= LOCAL_CREASE_R2) return;
         top.insert(f, d2, isLocal);
     }
 }
 
-// ---------- Kernel 3: Spatio-Temporal Graph-JFA + Lossy Rotating Sampler VT Propagation ----------
+// ---------- Kernel 3: Spatio-Temporal Graph-JFA + Rotating Spatial Sampler VT Propagation ----------
 kernel void st_prop_vt(
     constant StMetalParams& u [[buffer(0)]],
     device const float* pos [[buffer(1)]],
@@ -239,38 +344,39 @@ kernel void st_prop_vt(
     device const uint* vertFace2 [[buffer(14)]],
     device uint* vtRevIn [[buffer(15)]],
     device atomic_uint* vtRevOut [[buffer(16)]],
-    device const DirectNeighbors* vertAdj8 [[buffer(17)]],
+    device const uint* vertAdj8Raw [[buffer(17)]],
+    device const uint* vertPerm [[buffer(18), function_constant(kRemap)]],
+    device const uint* facePerm [[buffer(19), function_constant(kRemap)]],
     uint v [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
-    uint emitF[CAND_K];
+    uint4 emitF = uint4(INVALID_ID);
     uint emitCnt = 0u;
 
     if (v < u.vertexCount) {
-        uint effDoHash = (u.doHash != 0u) ? 1u : doHashFlag[0];
+        uint effDoHash = kAlwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
         uint4 own = ((device const uint4*)vtCandIn)[v];
         uint4 rev = ((device uint4*)vtRevIn)[v];
         bool hasRev = any(rev != uint4(INVALID_ID));
         if (hasRev) {
             ((device uint4*)vtRevIn)[v] = uint4(INVALID_ID);
         }
-        uint gBase = v * 8u;
         bool hasSeed = (own.x != INVALID_ID) || hasRev;
-        if (effDoHash == 0u && !hasSeed) {
+        if (!kAlwaysHash && effDoHash == 0u && !hasSeed) {
             for (uint k = 0u; k < 6u; k++) {
-                uint nv = vertGraph8[gBase + k];
+                uint nv = loadAdj8Elem(vertGraph8, v, k);
                 if (nv != INVALID_ID && vtCandIn[nv * CAND_STRIDE] != INVALID_ID) {
                     hasSeed = true;
                     break;
                 }
             }
         }
-        if (effDoHash == 0u && !hasSeed) {
+        if (!kAlwaysHash && effDoHash == 0u && !hasSeed) {
             ((device uint4*)vtCandOut)[v] = uint4(INVALID_ID);
         } else {
-            const DirectNeighbors ring = vertAdj8[v];
+            const DirectNeighbors ring = loadVertAdj8(vertAdj8Raw, v);
             float3 p = readV3(pos, v);
-            if (u.doHash == 2u || (u.doHash == 0u && effDoHash != 0u)) {
+            if (u.doHash == 2u || (!kAlwaysHash && effDoHash != 0u)) {
                 prevPos4[v] = float4(p, 0.0f);
             }
             float trackR2 = u.queryRadius * u.queryRadius;
@@ -278,13 +384,11 @@ kernel void st_prop_vt(
             StVtTop4 top;
             top.init(trackR2);
 
-            // 1) Own temporal candidates
             evalFaceCand(v, p, ring, own.x, faceGeo, top);
             evalFaceCand(v, p, ring, own.y, faceGeo, top);
             evalFaceCand(v, p, ring, own.z, faceGeo, top);
             evalFaceCand(v, p, ring, own.w, faceGeo, top);
 
-            // 1b) NN-Descent / CAGRA reverse-neighbor feedback (slots 0..2 non-local, slot 3 local crease)
             if (hasRev) {
                 evalFaceCand(v, p, ring, rev.x, faceGeo, top);
                 evalFaceCand(v, p, ring, rev.y, faceGeo, top);
@@ -292,31 +396,33 @@ kernel void st_prop_vt(
                 evalFaceCand(v, p, ring, rev.w, faceGeo, top);
             }
 
-            // Supplement temporal propagation when no spatial hash is queried.
             for (uint k = 0u; k < 6u; k++) {
-                uint nv = vertGraph8[gBase + k];
+                uint nv = loadAdj8Elem(vertGraph8, v, k);
                 if (nv == INVALID_ID) continue;
                 uint4 seeds = ((device const uint4*)vtCandIn)[nv];
                 if (seeds.x != INVALID_ID) {
                     evalFaceCand(v, p, ring, seeds.x, faceGeo, top);
-                    if (effDoHash == 0u && seeds.y != INVALID_ID) {
+                    if (!kAlwaysHash && effDoHash == 0u && seeds.y != INVALID_ID) {
                         evalFaceCand(v, p, ring, seeds.y, faceGeo, top);
                     }
                 }
             }
 
-            // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3 unless CFL triggers!
-            if (effDoHash != 0u && top.d3 > 0.0f) {
+            if ((kAlwaysHash || effDoHash != 0u) && top.d3 > 0.0f) {
                 float invC = u.invHashCell;
                 int3 c0 = int3(floor(p * invC - 0.5f));
-                for (int dz = 0; dz <= 1; dz++) {
-                    for (int dy = 0; dy <= 1; dy++) {
-                        for (int dx = 0; dx <= 1; dx++) {
+                uint hx0 = uint(c0.x) * 73856093u;
+                uint hy0 = uint(c0.y) * 19349663u;
+                uint hz0 = uint(c0.z) * 83492791u;
+                for (uint dz = 0u; dz <= 1u; dz++) {
+                    uint hz = hz0 + dz * 83492791u;
+                    for (uint dy = 0u; dy <= 1u; dy++) {
+                        uint hyz = hy0 + dy * 19349663u + hz;
+                        for (uint dx = 0u; dx <= 1u; dx++) {
                             if (top.d3 == 0.0f) break;
-                            uint h = hashCell3(c0 + int3(dx, dy, dz), u.hashMask);
+                            uint h = (hx0 + dx * 73856093u + hyz) & u.hashMask;
                             uint cnt = faceHashCount[h];
                             if (cnt == 0u) continue;
-                            // Fetch low 4 slots first; only fetch high 4 slots when cnt > 4.
                             const uint4 slotsLo = ((device const uint4*)faceHashSlots)[h * 2u];
                             evalFaceCand(v, p, ring, slotsLo.x, faceGeo, top);
                             if (cnt > 1u) evalFaceCand(v, p, ring, slotsLo.y, faceGeo, top);
@@ -334,8 +440,6 @@ kernel void st_prop_vt(
                 }
             }
 
-            // Best-first frontier: top.id0..id3 are already sorted by distance, so the first
-            // unexpanded entry is always the closest unexpanded Top-4 face.
             uint expansions = uint(top.id0 != INVALID_ID) + uint(top.id1 != INVALID_ID)
                             + uint(top.id2 != INVALID_ID) + uint(top.id3 != INVALID_ID);
             uint4 expanded = uint4(INVALID_ID);
@@ -347,7 +451,7 @@ kernel void st_prop_vt(
                 else if (top.id3 != INVALID_ID && !any(expanded == top.id3)) seed = top.id3;
                 if (seed == INVALID_ID) break;
                 expanded[j] = seed;
-                const uint4 adjacent = ((device const uint4*)faceAdj4)[seed];
+                const uint4 adjacent = loadFaceAdj4(faceAdj4, seed);
                 evalFaceCand(v, p, ring, adjacent.x, faceGeo, top);
                 evalFaceCand(v, p, ring, adjacent.y, faceGeo, top);
                 evalFaceCand(v, p, ring, adjacent.z, faceGeo, top);
@@ -357,7 +461,6 @@ kernel void st_prop_vt(
 
             ((device uint4*)vtCandOut)[v] = uint4(top.id0, top.id1, top.id2, top.id3);
 
-            // 5) Diversity-preserving NN-Descent / CAGRA reverse-neighbor scatter:
             if (top.id0 != INVALID_ID) {
                 uint2 vf = ((device const uint2*)vertFace2)[v];
                 uint myF0 = vf.x;
@@ -391,18 +494,18 @@ kernel void st_prop_vt(
                             nlDone++;
                         } else {
                             uint fa = fv.x, fb = fv.y, fc = fv.z;
-                            uint oppV = !isDirectNeighbor(fa, ring) ? fa : (!isDirectNeighbor(fb, ring) ? fb : (!isDirectNeighbor(fc, ring) ? fc : INVALID_ID));
+                            uint oppV = !isDirectNeighbor(fa, ring) ? fa
+                                      : (!isDirectNeighbor(fb, ring) ? fb
+                                      : (!isDirectNeighbor(fc, ring) ? fc : INVALID_ID));
                             if (oppV != INVALID_ID) {
                                 atomic_store_explicit(&vtRevOut[oppV * 4u + 3u], ((k + u.detectCount) & 1u) != 0u ? myF1 : myF0, memory_order_relaxed);
                             }
                         }
                     }
                 }
+                emitF = uint4(top.id0, top.id1, top.id2, top.id3);
+                emitCnt = 1u + uint(top.id1 != INVALID_ID) + uint(top.id2 != INVALID_ID) + uint(top.id3 != INVALID_ID);
             }
-            if (top.id0 != INVALID_ID) emitF[emitCnt++] = top.id0;
-            if (top.id1 != INVALID_ID) emitF[emitCnt++] = top.id1;
-            if (top.id2 != INVALID_ID) emitF[emitCnt++] = top.id2;
-            if (top.id3 != INVALID_ID) emitF[emitCnt++] = top.id3;
         }
     }
 
@@ -415,20 +518,24 @@ kernel void st_prop_vt(
         sgBase = simd_broadcast_first(sgBase);
         uint dst = sgBase + simd_prefix_exclusive_sum(emitCnt);
         uint maxW = (dst < u.maxVtPairs) ? min(emitCnt, u.maxVtPairs - dst) : 0u;
-        for (uint k = 0u; k < maxW; k++) {
-            vtPairV[dst + k] = v;
-            vtPairF[dst + k] = emitF[k];
-        }
+        uint extV = (maxW > 0u && kRemap) ? vertPerm[v] : v;
+        if (maxW > 0u) { vtPairV[dst]      = extV; vtPairF[dst]      = kRemap ? facePerm[emitF.x] : emitF.x; }
+        if (maxW > 1u) { vtPairV[dst + 1u] = extV; vtPairF[dst + 1u] = kRemap ? facePerm[emitF.y] : emitF.y; }
+        if (maxW > 2u) { vtPairV[dst + 2u] = extV; vtPairF[dst + 2u] = kRemap ? facePerm[emitF.z] : emitF.z; }
+        if (maxW > 3u) { vtPairV[dst + 3u] = extV; vtPairF[dst + 3u] = kRemap ? facePerm[emitF.w] : emitF.w; }
     }
 }
 
 inline void evalEdgeCand(
-    uint e, uint u0, uint u1, float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
-    thread const DirectNeighbors& adjU0, thread const DirectNeighbors& adjU1, uint oe,
-    device const StEdgeGeo* edgeGeo,
+    uint extE, uint u0, uint u1, float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
+    thread const DirectNeighbors& adjU0,
+    thread const DirectNeighbors& adjU1,
+    uint oe, device const StEdgeGeo* edgeGeo, device const uint* edgePerm,
     thread StTop4& top
 ) {
-    if (top.d3 == 0.0f || oe == INVALID_ID || oe <= e || top.contains(oe)) return;
+    if (top.d3 == 0.0f || oe == INVALID_ID) return;
+    uint extOe = kRemap ? edgePerm[oe] : oe;
+    if (extOe <= extE || top.contains(oe)) return;
     const StEdgeGeo g = edgeGeo[oe];
     uint v0 = as_type<uint>(g.p0.w), v1 = as_type<uint>(g.p1.w);
     if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) return;
@@ -442,7 +549,6 @@ inline void evalEdgeCand(
     float invE = (eLenSq > 1.0e-12f) ? (1.0f / eLenSq) : 0.0f;
     float dist2 = closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE);
     if (dist2 < top.d3) {
-        // Only a candidate entering Top-4 can be rejected by the crease guard.
         if (dist2 >= LOCAL_CREASE_R2 &&
             (isDirectNeighbor(v0, adjU0) || isDirectNeighbor(v1, adjU0) ||
              isDirectNeighbor(v0, adjU1) || isDirectNeighbor(v1, adjU1))) return;
@@ -450,7 +556,7 @@ inline void evalEdgeCand(
     }
 }
 
-// ---------- Kernel 4: VT-Face-Derived + Spatio-Temporal Graph-JFA EE Propagation (Zero Edge Hash!) ----------
+// ---------- Kernel 4a: Short-Edge VT-Face-Derived + Graph-JFA EE Propagation ----------
 kernel void st_prop_ee(
     constant StMetalParams& u [[buffer(0)]],
     device const StEdgeGeo* edgeGeo [[buffer(1)]],
@@ -462,196 +568,165 @@ kernel void st_prop_ee(
     device atomic_uint* pairCounts [[buffer(8)]],
     device uint* eePair0 [[buffer(9)]],
     device uint* eePair1 [[buffer(10)]],
-    device const DirectNeighbors* vertAdj8 [[buffer(11)]],
+    device const uint* vertAdj8Raw [[buffer(11)]],
     device const uint* faceHashCount [[buffer(12)]],
     device const uint* faceHashSlots [[buffer(13)]],
     device const uint* doHashFlag [[buffer(14)]],
     device uint* eeRevIn [[buffer(15)]],
     device atomic_uint* eeRevOut [[buffer(16)]],
+    device const uint* edgePerm [[buffer(17), function_constant(kRemap)]],
     uint e [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
-    uint emitE[CAND_K];
+    uint4 emitE = uint4(INVALID_ID);
     uint emitCnt = 0u;
+    uint extE = e;
 
     if (e < u.edgeCount) {
-        uint effDoHash = (u.doHash != 0u) ? 1u : doHashFlag[0];
         const StEdgeGeo self = edgeGeo[e];
-        uint u0 = as_type<uint>(self.p0.w);
-        uint u1 = as_type<uint>(self.p1.w);
-        uint4 vt0 = ((device const uint4*)vtCandOut)[u0];
-        uint4 vt1 = ((device const uint4*)vtCandOut)[u1];
-        uint4 own = ((device const uint4*)eeCandIn)[e];
-        uint4 revE = ((device uint4*)eeRevIn)[e];
-        bool hasRevE = any(revE != uint4(INVALID_ID));
-        if (hasRevE) {
-            ((device uint4*)eeRevIn)[e] = uint4(INVALID_ID);
-        }
-        uint gBase = e * 8u;
-        bool hasSeed = own.x != INVALID_ID || vt0.x != INVALID_ID || vt1.x != INVALID_ID || hasRevE;
-        if (!hasSeed && effDoHash == 0u) {
-            for (uint k = 0u; k < 6u; k++) {
-                uint ne = edgeAdj8[gBase + k];
-                if (ne == INVALID_ID) break;
-                if (eeCandIn[ne * CAND_STRIDE] != INVALID_ID) {
-                    hasSeed = true;
-                    break;
-                }
+        float3 p0 = self.p0.xyz;
+        float3 p1 = self.p1.xyz;
+        float3 d1 = p1 - p0;
+        float aLenSq = dot(d1, d1);
+        float trackR2 = u.queryRadius * u.queryRadius;
+        if (aLenSq <= 4.0f * trackR2) {
+            uint effDoHash = kAlwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
+            uint u0 = as_type<uint>(self.p0.w);
+            uint u1 = as_type<uint>(self.p1.w);
+            uint4 vt0 = ((device const uint4*)vtCandOut)[u0];
+            uint4 vt1 = ((device const uint4*)vtCandOut)[u1];
+            uint4 own = ((device const uint4*)eeCandIn)[e];
+            uint4 revE = ((device uint4*)eeRevIn)[e];
+            bool hasRevE = any(revE != uint4(INVALID_ID));
+            if (hasRevE) {
+                ((device uint4*)eeRevIn)[e] = uint4(INVALID_ID);
             }
-        }
-        // On hash steps an edge with no seeds still runs: step 3b below can find it a first candidate.
-        if (!hasSeed && effDoHash == 0u) {
-            ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
-        } else {
-            float3 p0 = self.p0.xyz;
-            float3 p1 = self.p1.xyz;
-            float3 d1 = p1 - p0;
-            float aLenSq = dot(d1, d1);
-            float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
-            float3 loP = min(p0, p1);
-            float3 hiP = max(p0, p1);
-            float trackR2 = u.queryRadius * u.queryRadius;
-
-            const DirectNeighbors adjU0 = vertAdj8[u0];
-            const DirectNeighbors adjU1 = vertAdj8[u1];
-
-            StTop4 top;
-            top.init(trackR2);
-
-            // 1) Own temporal candidates
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, edgeGeo, top);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, edgeGeo, top);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, edgeGeo, top);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, edgeGeo, top);
-
-            // Keep the closest seed. Rotate the other probe through the retained slots.
-            uint secondarySlot = 1u + u.edgeProbePhase % 3u;
-            for (uint k = 0u; k < 6u; k++) {
-                uint ne = edgeAdj8[gBase + k];
-                if (ne == INVALID_ID) break;
-                uint4 seeds = ((device const uint4*)eeCandIn)[ne];
-                if (seeds.x == INVALID_ID) continue;
-                uint secondary = seeds[secondarySlot];
-                if (secondary == INVALID_ID) secondary = seeds.y;
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, seeds.x, edgeGeo, top);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, edgeGeo, top);
-            }
-
-            // 3) VT-Face-Derived EE
-            uint candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
-            uint eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
-            bool sentReverse = false;
-            for (uint i = 0u; i < 8u; i++) {
-                uint f = candFaces[i];
-                if (f == INVALID_ID) continue;
-                bool dup = false;
-                for (uint j = 0u; j < i; j++) {
-                    if (candFaces[j] == f) { dup = true; break; }
-                }
-                if (dup) continue;
-                uint feBase = f * 3u;
-                for (uint k = 0u; k < 3u; k++) {
-                    uint fe = faceEdges[feBase + k];
-                    if (fe < e) {
-                        sentReverse = true;
-                        atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
-                    } else {
-                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, top);
+            bool hasSeed = own.x != INVALID_ID || vt0.x != INVALID_ID || vt1.x != INVALID_ID || hasRevE;
+            if (!kAlwaysHash && !hasSeed && effDoHash == 0u) {
+                for (uint k = 0u; k < 6u; k++) {
+                    uint ne = loadAdj8Elem(edgeAdj8, e, k);
+                    if (ne == INVALID_ID) break;
+                    if (eeCandIn[ne * CAND_STRIDE] != INVALID_ID) {
+                        hasSeed = true;
+                        break;
                     }
                 }
             }
+            if (!kAlwaysHash && !hasSeed && effDoHash == 0u) {
+                ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
+            } else {
+                extE = kRemap ? edgePerm[e] : e;
+                float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+                float3 loP = min(p0, p1);
+                float3 hiP = max(p0, p1);
 
-            // 3b) Spatial probe at the owner
-            bool openSlot = top.d3 == trackR2;
-            bool longEdge = aLenSq > 4.0f * trackR2;
-            bool freshProbe = effDoHash != 0u && (openSlot || sentReverse || longEdge);
-            bool reuseProbe = effDoHash == 0u && longEdge &&
-                              u.detectCount - doHashFlag[1] == 1u && doHashFlag[2] != 0u;
-            if (freshProbe || reuseProbe) {
-                float invC = reuseProbe ? as_type<float>(doHashFlag[2]) : u.invHashCell;
-                uint probes = reuseProbe ? 2u : 1u;
-                // An edge with a free Top-4 slot rotates through the 2x2x2 cells nearest its midpoint,
-                // one per hash step: a partner filed in a neighbouring cell is never in the midpoint cell.
-                bool rotProbe = freshProbe && openSlot;
-                uint rot = ((u.detectCount * 2654435761u) >> 29) ^ (e & 7u);
-                float3 rotOff = float3(float(rot & 1u), float((rot >> 1) & 1u), float(rot >> 2)) - 0.5f;
-                uint lastBucket = INVALID_ID;
-                for (uint j = 0u; j < probes; j++) {
-                    float3 cellPos = reuseProbe ? (p0 + (0.25f + 0.5f * float(j)) * d1) * invC
-                                                : (p0 + p1) * (0.5f * invC);
-                    if (rotProbe) cellPos += rotOff;
+                const DirectNeighbors adjU0 = loadVertAdj8(vertAdj8Raw, u0);
+                const DirectNeighbors adjU1 = loadVertAdj8(vertAdj8Raw, u1);
+
+                StTop4 top;
+                top.init(trackR2);
+
+                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, edgeGeo, edgePerm, top);
+                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, edgeGeo, edgePerm, top);
+                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, edgeGeo, edgePerm, top);
+                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, edgeGeo, edgePerm, top);
+
+                uint secondarySlot = 1u + u.edgeProbePhase % 3u;
+                for (uint k = 0u; k < 6u; k++) {
+                    uint ne = loadAdj8Elem(edgeAdj8, e, k);
+                    if (ne == INVALID_ID) break;
+                    uint4 seeds = ((device const uint4*)eeCandIn)[ne];
+                    if (seeds.x == INVALID_ID) continue;
+                    uint secondary = seeds[secondarySlot];
+                    if (secondary == INVALID_ID) secondary = seeds.y;
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, seeds.x, edgeGeo, edgePerm, top);
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, edgeGeo, edgePerm, top);
+                }
+
+                uint eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
+                bool sentReverse = false;
+                if (vt0.x != INVALID_ID || vt1.x != INVALID_ID) {
+                    uint candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
+                    for (uint i = 0u; i < 8u; i++) {
+                        uint f = candFaces[i];
+                        if (f == INVALID_ID) continue;
+                        bool dup = false;
+                        for (uint j = 0u; j < i; j++) {
+                            if (candFaces[j] == f) { dup = true; break; }
+                        }
+                        if (dup) continue;
+                        uint feBase = f * 3u;
+                        for (uint k = 0u; k < 3u; k++) {
+                            uint fe = faceEdges[feBase + k];
+                            uint extFe = kRemap ? edgePerm[fe] : fe;
+                            if (extFe < extE) {
+                                sentReverse = true;
+                                atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
+                            } else {
+                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, edgePerm, top);
+                            }
+                        }
+                    }
+                }
+
+                bool openSlot = top.d3 == trackR2;
+                if ((kAlwaysHash || effDoHash != 0u) && (openSlot || sentReverse)) {
+                    float3 cellPos = (p0 + p1) * (0.5f * u.invHashCell);
+                    if (openSlot) {
+                        uint rot = ((u.detectCount * 2654435761u) >> 29) ^ (extE & 7u);
+                        cellPos += float3(float(rot & 1u), float((rot >> 1) & 1u), float(rot >> 2)) - 0.5f;
+                    }
                     uint h = hashCell3(int3(floor(cellPos)), u.hashMask);
-                    if (h == lastBucket) continue;
-                    lastBucket = h;
                     uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
                     for (uint s = 0u; s < cnt; s++) {
                         uint feBase = faceHashSlots[h * 8u + s] * 3u;
                         for (uint k = 0u; k < 3u; k++) {
                             uint fe = faceEdges[feBase + k];
-                            if (fe < e) {
-                                if (freshProbe && openSlot) {
+                            uint extFe = kRemap ? edgePerm[fe] : fe;
+                            if (extFe < extE) {
+                                if (openSlot) {
                                     atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e, memory_order_relaxed);
                                 }
                             } else {
-                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, top);
+                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, edgePerm, top);
                             }
                         }
                     }
                 }
-            }
 
-            // Center-to-tip first-frame crossing recovery on empty long edges
-            if (freshProbe && longEdge && top.id0 == INVALID_ID) {
-                const float3 midpoint = (p0 + p1) * (0.5f * u.invHashCell);
-                int3 home = int3(floor(midpoint));
-                for (uint j = 1u; j < 27u && top.id0 == INVALID_ID; ++j) {
-                    int3 digit = int3(j % 3u, (j / 3u) % 3u, j / 9u);
-                    int3 cell = home + select(digit, int3(-1), digit == 2);
-                    uint h = hashCell3(cell, u.hashMask);
-                    uint count = min(faceHashCount[h], HASH_SLOTS_VT);
-                    for (uint s = 0u; s < count; ++s) {
-                        uint base = faceHashSlots[h * 8u + s] * 3u;
-                        for (uint k = 0u; k < 3u; ++k) {
-                            uint fe = faceEdges[base + k];
-                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, top);
+                if (hasRevE) {
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, edgeGeo, edgePerm, top);
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, edgeGeo, edgePerm, top);
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, edgeGeo, edgePerm, top);
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, edgeGeo, edgePerm, top);
+                }
+
+                uint seedA = top.id0;
+                uint rot = u.edgeProbePhase % 3u;
+                uint seedB = (rot == 0u) ? top.id1 : ((rot == 1u) ? top.id2 : top.id3);
+                if (seedB == INVALID_ID) seedB = seedA;
+                uint slotBase = 2u * u.edgeProbePhase;
+                if (seedA != INVALID_ID) {
+                    for (uint k = 0u; k < 4u; k++) {
+                        uint seed = (k < 2u) ? seedA : seedB;
+                        uint slot = (k + slotBase) & 7u;
+                        uint ne = loadAdj8Elem(edgeAdj8, seed, slot);
+                        if (ne == INVALID_ID) continue;
+                        uint extNe = kRemap ? edgePerm[ne] : ne;
+                        if (extNe < extE) {
+                            atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
+                        } else {
+                            evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, top);
                         }
                     }
                 }
-            }
 
-            // 3c) NN-Descent / CAGRA reverse-neighbor feedback
-            if (hasRevE) {
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, edgeGeo, top);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, edgeGeo, top);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, edgeGeo, top);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, edgeGeo, top);
+                ((device uint4*)eeCandOut)[e] = uint4(top.id0, top.id1, top.id2, top.id3);
+                if (top.id0 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id0] : top.id0; if (ex > extE) emitE[emitCnt++] = ex; }
+                if (top.id1 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id1] : top.id1; if (ex > extE) emitE[emitCnt++] = ex; }
+                if (top.id2 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id2] : top.id2; if (ex > extE) emitE[emitCnt++] = ex; }
+                if (top.id3 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id3] : top.id3; if (ex > extE) emitE[emitCnt++] = ex; }
             }
-
-            // 4) Post-JFA 1-ring edge expansion around the closest edge (top.id0) and a rotating other Top-4 entry
-            uint seedA = top.id0;
-            uint rot = u.edgeProbePhase % 3u;
-            uint seedB = (rot == 0u) ? top.id1 : ((rot == 1u) ? top.id2 : top.id3);
-            if (seedB == INVALID_ID) seedB = seedA;
-            uint slotBase = 2u * u.edgeProbePhase;
-            if (seedA != INVALID_ID) {
-                for (uint k = 0u; k < 4u; k++) {
-                    uint seed = (k < 2u) ? seedA : seedB;
-                    uint slot = (k + slotBase) & 7u;
-                    uint ne = edgeAdj8[seed * 8u + slot];
-                    if (ne == INVALID_ID) continue;
-                    if (ne < e) {
-                        atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
-                    } else {
-                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, top);
-                    }
-                }
-            }
-
-            ((device uint4*)eeCandOut)[e] = uint4(top.id0, top.id1, top.id2, top.id3);
-            if (top.id0 != INVALID_ID && top.id0 > e) emitE[emitCnt++] = top.id0;
-            if (top.id1 != INVALID_ID && top.id1 > e) emitE[emitCnt++] = top.id1;
-            if (top.id2 != INVALID_ID && top.id2 > e) emitE[emitCnt++] = top.id2;
-            if (top.id3 != INVALID_ID && top.id3 > e) emitE[emitCnt++] = top.id3;
         }
     }
 
@@ -664,9 +739,247 @@ kernel void st_prop_ee(
         sgBase = simd_broadcast_first(sgBase);
         uint dst = sgBase + simd_prefix_exclusive_sum(emitCnt);
         uint maxW = (dst < u.maxEePairs) ? min(emitCnt, u.maxEePairs - dst) : 0u;
-        for (uint k = 0u; k < maxW; k++) {
-            eePair0[dst + k] = e;
-            eePair1[dst + k] = emitE[k];
+        if (maxW > 0u) { eePair0[dst]      = extE; eePair1[dst]      = emitE.x; }
+        if (maxW > 1u) { eePair0[dst + 1u] = extE; eePair1[dst + 1u] = emitE.y; }
+        if (maxW > 2u) { eePair0[dst + 2u] = extE; eePair1[dst + 2u] = emitE.z; }
+        if (maxW > 3u) { eePair0[dst + 3u] = extE; eePair1[dst + 3u] = emitE.w; }
+    }
+}
+
+inline void mergeWarpTop4(thread StTop4& top) {
+    for (ushort offset = 1u; offset <= 16u; offset <<= 1u) {
+        uint oi0 = simd_shuffle_xor(top.id0, offset);
+        float od0 = simd_shuffle_xor(top.d0, offset);
+        if (oi0 != INVALID_ID && !top.contains(oi0)) top.insert(oi0, od0);
+        uint oi1 = simd_shuffle_xor(top.id1, offset);
+        float od1 = simd_shuffle_xor(top.d1, offset);
+        if (oi1 != INVALID_ID && !top.contains(oi1)) top.insert(oi1, od1);
+        uint oi2 = simd_shuffle_xor(top.id2, offset);
+        float od2 = simd_shuffle_xor(top.d2, offset);
+        if (oi2 != INVALID_ID && !top.contains(oi2)) top.insert(oi2, od2);
+        uint oi3 = simd_shuffle_xor(top.id3, offset);
+        float od3 = simd_shuffle_xor(top.d3, offset);
+        if (oi3 != INVALID_ID && !top.contains(oi3)) top.insert(oi3, od3);
+    }
+}
+
+// ---------- Kernel 4b: Cooperative 1-SIMDgroup-per-Edge Long-Edge EE Propagation ----------
+kernel void st_prop_ee_long(
+    constant StMetalParams& u [[buffer(0)]],
+    device const StEdgeGeo* edgeGeo [[buffer(1)]],
+    device const uint* edgeAdj8 [[buffer(3)]],
+    device const uint* vtCandOut [[buffer(4)]],
+    device const uint* faceEdges [[buffer(5)]],
+    device const uint* eeCandIn [[buffer(6)]],
+    device uint* eeCandOut [[buffer(7)]],
+    device atomic_uint* pairCounts [[buffer(8)]],
+    device uint* eePair0 [[buffer(9)]],
+    device uint* eePair1 [[buffer(10)]],
+    device const uint* vertAdj8Raw [[buffer(11)]],
+    device const uint* faceHashCount [[buffer(12)]],
+    device const uint* faceHashSlots [[buffer(13)]],
+    device const uint* doHashFlag [[buffer(14)]],
+    device uint* eeRevIn [[buffer(15)]],
+    device atomic_uint* eeRevOut [[buffer(16)]],
+    device const uint* longEdgeQueue [[buffer(17)]],
+    device const uint* edgePerm [[buffer(18), function_constant(kRemap)]],
+    uint tgId [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint e = longEdgeQueue[tgId];
+    uint extE = kRemap ? edgePerm[e] : e;
+    uint effDoHash = kAlwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
+    const StEdgeGeo self = edgeGeo[e];
+    uint u0 = as_type<uint>(self.p0.w);
+    uint u1 = as_type<uint>(self.p1.w);
+    uint4 vt0 = ((device const uint4*)vtCandOut)[u0];
+    uint4 vt1 = ((device const uint4*)vtCandOut)[u1];
+    uint4 own = ((device const uint4*)eeCandIn)[e];
+
+    uint myRev = INVALID_ID;
+    if (lane < 4u) {
+        myRev = eeRevIn[e * 4u + lane];
+        if (myRev != INVALID_ID) {
+            eeRevIn[e * 4u + lane] = INVALID_ID;
+        }
+    }
+    bool hasRevE = simd_any(myRev != INVALID_ID);
+
+    bool hasSeed = (own.x != INVALID_ID) || (vt0.x != INVALID_ID) || (vt1.x != INVALID_ID) || hasRevE;
+    if (!kAlwaysHash && !hasSeed && effDoHash == 0u) {
+        bool nbSeed = false;
+        if (lane < 6u) {
+            uint ne = loadAdj8Elem(edgeAdj8, e, lane);
+            if (ne != INVALID_ID && eeCandIn[ne * CAND_STRIDE] != INVALID_ID) {
+                nbSeed = true;
+            }
+        }
+        hasSeed = simd_any(nbSeed);
+    }
+    if (!kAlwaysHash && !hasSeed && effDoHash == 0u) {
+        if (lane < 4u) eeCandOut[e * 4u + lane] = INVALID_ID;
+        return;
+    }
+
+    float3 p0 = self.p0.xyz;
+    float3 p1 = self.p1.xyz;
+    float3 d1 = p1 - p0;
+    float aLenSq = dot(d1, d1);
+    float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+    float3 loP = min(p0, p1);
+    float3 hiP = max(p0, p1);
+    float trackR2 = u.queryRadius * u.queryRadius;
+
+    const DirectNeighbors adjU0 = loadVertAdj8(vertAdj8Raw, u0);
+    const DirectNeighbors adjU1 = loadVertAdj8(vertAdj8Raw, u1);
+
+    StTop4 top;
+    top.init(trackR2);
+
+    if (lane < 4u) {
+        uint ownCand = own[lane];
+        evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ownCand, edgeGeo, edgePerm, top);
+    }
+
+    uint secondarySlot = 1u + u.edgeProbePhase % 3u;
+    if (lane < 12u) {
+        uint k = lane >> 1u;
+        uint ne = loadAdj8Elem(edgeAdj8, e, k);
+        if (ne != INVALID_ID) {
+            uint4 seeds = ((device const uint4*)eeCandIn)[ne];
+            if (seeds.x != INVALID_ID) {
+                uint cand = ((lane & 1u) == 0u)
+                    ? seeds.x
+                    : ((seeds[secondarySlot] != INVALID_ID) ? seeds[secondarySlot] : seeds.y);
+                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, cand, edgeGeo, edgePerm, top);
+            }
+        }
+    }
+
+    uint eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
+    if ((vt0.x != INVALID_ID || vt1.x != INVALID_ID) && lane < 24u) {
+        uint candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
+        uint fi = lane / 3u;
+        uint ek = lane - fi * 3u;
+        uint f = candFaces[fi];
+        if (f != INVALID_ID) {
+            bool dup = false;
+            for (uint j = 0u; j < fi; j++) {
+                if (candFaces[j] == f) { dup = true; break; }
+            }
+            if (!dup) {
+                uint fe = faceEdges[f * 3u + ek];
+                uint extFe = kRemap ? edgePerm[fe] : fe;
+                if (extFe < extE) {
+                    atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + ek) & 3u)], e, memory_order_relaxed);
+                } else {
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, edgePerm, top);
+                }
+            }
+        }
+    }
+
+    mergeWarpTop4(top);
+
+    bool openSlot = top.d3 == trackR2;
+    bool freshProbe = (kAlwaysHash || effDoHash != 0u);
+    bool reuseProbe = !kAlwaysHash && effDoHash == 0u &&
+                      u.detectCount - doHashFlag[2] == 1u && doHashFlag[3] != 0u;
+    if (freshProbe || reuseProbe) {
+        float invC = reuseProbe ? as_type<float>(doHashFlag[3]) : u.invHashCell;
+        uint probes = reuseProbe ? 2u : 1u;
+        bool rotProbe = freshProbe && openSlot;
+        uint rot = ((u.detectCount * 2654435761u) >> 29) ^ (extE & 7u);
+        float3 rotOff = float3(float(rot & 1u), float((rot >> 1) & 1u), float(rot >> 2)) - 0.5f;
+        uint lastBucket = INVALID_ID;
+        for (uint j = 0u; j < probes; j++) {
+            float3 cellPos = reuseProbe ? (p0 + (0.25f + 0.5f * float(j)) * d1) * invC
+                                        : (p0 + p1) * (0.5f * invC);
+            if (rotProbe) cellPos += rotOff;
+            uint h = hashCell3(int3(floor(cellPos)), u.hashMask);
+            if (h == lastBucket) continue;
+            lastBucket = h;
+            uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
+            if (lane < cnt * 3u) {
+                uint s = lane / 3u;
+                uint ek = lane - s * 3u;
+                uint fe = faceEdges[faceHashSlots[h * 8u + s] * 3u + ek];
+                uint extFe = kRemap ? edgePerm[fe] : fe;
+                if (extFe < extE) {
+                    if (freshProbe && openSlot) {
+                        atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + ek) & 3u)], e, memory_order_relaxed);
+                    }
+                } else {
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, edgePerm, top);
+                }
+            }
+        }
+        mergeWarpTop4(top);
+    }
+
+    if (freshProbe && top.id0 == INVALID_ID) {
+        int3 home = int3(floor((p0 + p1) * (0.5f * u.invHashCell)));
+        if (lane < 27u) {
+            uint j = lane;
+            int3 digit = int3(j % 3u, (j / 3u) % 3u, j / 9u);
+            int3 cell = home + select(digit, int3(-1), digit == 2);
+            uint h = hashCell3(cell, u.hashMask);
+            uint count = min(faceHashCount[h], HASH_SLOTS_VT);
+            for (uint s = 0u; s < count; ++s) {
+                uint base = faceHashSlots[h * 8u + s] * 3u;
+                for (uint k = 0u; k < 3u; ++k) {
+                    uint fe = faceEdges[base + k];
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, edgePerm, top);
+                }
+            }
+        }
+        mergeWarpTop4(top);
+    }
+
+    if (hasRevE) {
+        if (lane < 4u) {
+            evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, myRev, edgeGeo, edgePerm, top);
+        }
+        mergeWarpTop4(top);
+    }
+
+    uint seedA = top.id0;
+    if (seedA != INVALID_ID) {
+        uint rot = u.edgeProbePhase % 3u;
+        uint seedB = (rot == 0u) ? top.id1 : ((rot == 1u) ? top.id2 : top.id3);
+        if (seedB == INVALID_ID) seedB = seedA;
+        uint slotBase = 2u * u.edgeProbePhase;
+        if (lane < 4u) {
+            uint seed = (lane < 2u) ? seedA : seedB;
+            uint slot = (lane + slotBase) & 7u;
+            uint ne = loadAdj8Elem(edgeAdj8, seed, slot);
+            if (ne != INVALID_ID) {
+                uint extNe = kRemap ? edgePerm[ne] : ne;
+                if (extNe < extE) {
+                    atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + lane) & 3u)], e, memory_order_relaxed);
+                } else {
+                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, top);
+                }
+            }
+        }
+        mergeWarpTop4(top);
+    }
+
+    if (lane == 0u) {
+        ((device uint4*)eeCandOut)[e] = uint4(top.id0, top.id1, top.id2, top.id3);
+        uint4 emitE = uint4(INVALID_ID);
+        uint emitCnt = 0u;
+        if (top.id0 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id0] : top.id0; if (ex > extE) emitE[emitCnt++] = ex; }
+        if (top.id1 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id1] : top.id1; if (ex > extE) emitE[emitCnt++] = ex; }
+        if (top.id2 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id2] : top.id2; if (ex > extE) emitE[emitCnt++] = ex; }
+        if (top.id3 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id3] : top.id3; if (ex > extE) emitE[emitCnt++] = ex; }
+        if (emitCnt > 0u) {
+            uint dst = atomic_fetch_add_explicit(&pairCounts[1], emitCnt, memory_order_relaxed);
+            uint maxW = (dst < u.maxEePairs) ? min(emitCnt, u.maxEePairs - dst) : 0u;
+            if (maxW > 0u) { eePair0[dst]      = extE; eePair1[dst]      = emitE.x; }
+            if (maxW > 1u) { eePair0[dst + 1u] = extE; eePair1[dst + 1u] = emitE.y; }
+            if (maxW > 2u) { eePair0[dst + 2u] = extE; eePair1[dst + 2u] = emitE.z; }
+            if (maxW > 3u) { eePair0[dst + 3u] = extE; eePair1[dst + 3u] = emitE.w; }
         }
     }
 }
