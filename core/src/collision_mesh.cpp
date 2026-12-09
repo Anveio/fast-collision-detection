@@ -61,9 +61,6 @@ inline Pt3 restCentroid(Pt3 p0, Pt3 p1, Pt3 p2) {
     if (lexLess(p1, p0)) std::swap(p0, p1);
     return {(p0.x + p1.x + p2.x) / 3.0, (p0.y + p1.y + p2.y) / 3.0, (p0.z + p1.z + p2.z) / 3.0};
 }
-
-// Vertex valence from which buildEdgeAdj8 stops scanning every incident edge for every query.
-constexpr size_t kWideDegree = 32;
 } // namespace
 
 void CollisionMesh::buildVertFace2() {
@@ -137,7 +134,7 @@ void CollisionMesh::buildVertFace2() {
     }
 }
 
-void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat) {
+void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
     edgeAdj8.assign(static_cast<size_t>(edgeCount) * 8, UINT32_MAX);
     if (edgeCount == 0) return;
     const float* rest = restPositions.data();
@@ -192,7 +189,7 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat) {
         }
     }
     // High-valence vertices: valid half-edges sorted by one direction component (see rank below).
-    const bool wide = maxDegree >= kWideDegree &&
+    const bool wide = maxDegree >= wideDegree &&
         std::all_of(restPositions.begin(), restPositions.end(), [](float x) { return std::isfinite(x); });
     std::vector<size_t> sortedHalf, sortedEnd;
     std::vector<double> sortedKey;
@@ -206,7 +203,7 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat) {
         sortedEnd.resize(vertexCount);
         sortAxis.resize(vertexCount);
         for (size_t v = 0; v < vertexCount; ++v) {
-            if (start[v + 1] - start[v] < kWideDegree) continue;
+            if (start[v + 1] - start[v] < wideDegree) continue;
             size_t n = 0;
             const double inf = std::numeric_limits<double>::infinity();
             double low[3] = {inf, inf, inf}, high[3] = {-inf, -inf, -inf};
@@ -314,7 +311,7 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat) {
     auto rank = [&](size_t v, size_t w, size_t e, int64_t lead, int64_t trail, const Pt3& q, bool qValid,
                     int base, int64_t& straightest) {
         Ranking r;
-        if (!(wide && v != w && qValid && start[v + 1] - start[v] >= kWideDegree)) {
+        if (!(wide && v != w && qValid && start[v + 1] - start[v] >= wideDegree)) {
             for (size_t h = start[v]; h < start[v + 1]; ++h) {
                 const int64_t o = far[h];
                 if (v != w ? o == static_cast<int64_t>(w) : edgeOf[h] == e) continue;
@@ -373,7 +370,7 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat) {
         const bool qValid = hasDir[via];
         int64_t best = -1;
         double bestValue = 0.0;
-        if (!(wide && qValid && start[x + 1] - start[x] >= kWideDegree)) {
+        if (!(wide && qValid && start[x + 1] - start[x] >= wideDegree)) {
             for (size_t h = start[x]; h < start[x + 1]; ++h) {
                 const size_t o = far[h];
                 if (o == a || o == b) continue;

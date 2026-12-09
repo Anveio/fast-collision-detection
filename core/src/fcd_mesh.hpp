@@ -47,7 +47,7 @@ struct CollisionMesh {
     /// vertices, faces and edges. `buildEdgeAdj8` reads `faceEdges`; pass whether the edge list came
     /// from the caller (and may repeat an edge).
     void buildVertFace2();
-    void buildEdgeAdj8(bool edgesMayRepeat);
+    void buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree = 32);
 
     /// Build component-aware spatial-median 8-way BVH8 primitive ordering.
     static std::vector<uint32_t> buildBvh8Order(

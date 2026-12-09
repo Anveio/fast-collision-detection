@@ -85,6 +85,43 @@ void fcd_core_mesh_destroy(FcdCoreMesh* mesh) {
     delete mesh;
 }
 
+void fcd_core_build_edge_adj8(
+    const float* rest_positions,
+    uint32_t vertex_count,
+    const uint32_t* faces,
+    uint32_t face_count,
+    const uint32_t* edges,
+    uint32_t edge_count,
+    const uint32_t* face_edges,
+    int32_t edges_may_repeat,
+    uint32_t wide_degree,
+    uint32_t* out_edge_adj8
+) {
+    if (!out_edge_adj8 || edge_count == 0u) return;
+    try {
+        fcd::CollisionMesh m;
+        m.vertexCount = vertex_count;
+        m.faceCount = face_count;
+        m.edgeCount = edge_count;
+        if (rest_positions && vertex_count > 0u) {
+            m.restPositions.assign(rest_positions, rest_positions + static_cast<size_t>(vertex_count) * 3u);
+        }
+        if (faces && face_count > 0u) {
+            m.faces.assign(faces, faces + static_cast<size_t>(face_count) * 3u);
+        }
+        if (edges && edge_count > 0u) {
+            m.edges.assign(edges, edges + static_cast<size_t>(edge_count) * 2u);
+        }
+        if (face_edges && face_count > 0u) {
+            m.faceEdges.assign(face_edges, face_edges + static_cast<size_t>(face_count) * 3u);
+        }
+        m.buildEdgeAdj8(edges_may_repeat != 0, static_cast<size_t>(wide_degree));
+        std::memcpy(out_edge_adj8, m.edgeAdj8.data(), static_cast<size_t>(edge_count) * 8u * sizeof(uint32_t));
+    } catch (...) {
+        std::memset(out_edge_adj8, 0xFF, static_cast<size_t>(edge_count) * 8u * sizeof(uint32_t));
+    }
+}
+
 void fcd_core_build_bvh8_order(
     const float* centroids_xyz,
     const uint32_t* comp_ids,
