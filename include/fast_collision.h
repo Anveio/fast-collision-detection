@@ -13,7 +13,8 @@ typedef struct FcdDetector FcdDetector;
 typedef enum FcdBackend {
     FCD_BACKEND_ST_KNN    = 0, // Spatio-Temporal k-NN (Graph-JFA + lossy rotating hash sampler)
     FCD_BACKEND_BVH8      = 1, // 8-wide conservative FP16 Newton-style GPU BVH8
-    FCD_BACKEND_GRID_HASH = 2  // Counting-sort uniform-grid spatial hash (exact baseline)
+    FCD_BACKEND_GRID_HASH = 2, // Counting-sort uniform-grid spatial hash (exact baseline)
+    FCD_BACKEND_MESHLET_KNN = 3 // Meshlet Top-K discovery + temporal re-verification (Metal only)
 } FcdBackend;
 
 typedef struct FcdConfig {
