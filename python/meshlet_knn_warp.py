@@ -141,36 +141,37 @@ def ms_eval_edge(
 
 
 @wp.kernel
+def ms_warp_begin_step_kernel(counts: wp.array[int], state: wp.array[int]):
+    counts[0] = 0
+    counts[1] = 0
+    cur_step = state[0] + 1
+    state[0] = cur_step
+    since_disc = state[1] + 1
+    state[1] = since_disc
+    if cur_step == 0 or since_disc >= MS_DISC_STRIDE:
+        state[2] = 1
+    else:
+        state[2] = 0
+
+
+@wp.kernel
 def ms_warp_gather_cfl_kernel(
     positions: wp.array[wp.vec3],
     virt_info: wp.array[wp.vec4i],
     virt_t: wp.array[float],
     query_pos: wp.array[wp.vec3],
     prev_disc_pos: wp.array[wp.vec3],
-    counts: wp.array[int],
     state: wp.array[int],
     radius_sq: float,
     v_count: int,
     total_q: int,
 ):
     tid = wp.tid()
-    if tid == 0:
-        counts[0] = 0
-        counts[1] = 0
-        cur_step = state[0] + 1
-        state[0] = cur_step
-        since_disc = state[1] + 1
-        state[1] = since_disc
-        # state[2] = do_disc flag for this step
-        if cur_step == 0 or since_disc >= MS_DISC_STRIDE:
-            state[2] = 1
-        else:
-            state[2] = 0
     if tid >= total_q:
         return
     if tid < v_count:
         p = positions[tid]
-        if state[0] >= 0:
+        if state[0] > 0:
             dp_step = p - query_pos[tid]
             dp_cum = p - prev_disc_pos[tid]
             if wp.length_sq(dp_step) > radius_sq * MS_CFL_STEP_SQ or wp.length_sq(dp_cum) > radius_sq * MS_CFL_CUM_SQ:
@@ -769,10 +770,17 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         radius_sq = radius * radius
 
         wp.launch(
+            ms_warp_begin_step_kernel,
+            1,
+            [self.counts, self.state],
+            block_dim=1,
+            device=self.device,
+        )
+        wp.launch(
             ms_warp_gather_cfl_kernel,
             self.total_q,
             [positions, self.virt_info, self.virt_t, self.query_pos, self.prev_disc_pos,
-             self.counts, self.state, radius_sq, self.vertex_count, self.total_q],
+             self.state, radius_sq, self.vertex_count, self.total_q],
             block_dim=128,
             device=self.device,
         )
