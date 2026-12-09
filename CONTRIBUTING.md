@@ -19,6 +19,14 @@ bash scripts/score_warp.sh
 
 This builds `fcd-bench` in release mode and grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **12 dynamic over-time trajectories** (9 regular-grid scenes — shear, cold-start folding impact, sharp creases, 32K single-layer fold, tight twist, fast flick, coarse X-crossing — plus **3 unstructured, irregular-valence, ID-shuffled scenes**: `10K Unstructured Fold`, `12K Irregular Sleeve` 3D shell, and `Coarse-on-Fine Contact`).
 
+## 3 Recall-Target Tiers (Pareto Frontier)
+
+Tiers are defined by **recall target, not by algorithm name** — any method (`st-knn`, `bvh8`, `meshlet-knn`, `warp`, etc.) with tunable speed/recall configs can compete across all 3 tiers:
+
+- **Tier 1 — Exact (`100.0%` VT & EE crit):** zero misses (`Invalid == 0`).
+- **Tier 2 — High-Recall (`≥ 99.5%` VT & EE crit):** near-exact temporal detection (`Invalid == 0`).
+- **Tier 3 — Fast (`≥ 95.0%` VT & EE crit):** maximum speed where ~1–5% lower recall is tolerable (`Invalid == 0`).
+
 ## What Makes a Winning PR
 
 Paste the Markdown output of `bash scripts/score.sh` (before & after on your machine) in your PR description. Valid wins include:
