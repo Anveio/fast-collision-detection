@@ -330,27 +330,6 @@ kernel void st_pack_insert_hash(
     }
 }
 
-// ---------- Top-4 Register Cache Helper ----------
-inline void tryInsertTopK(uint candId, float d2, thread uint* bestId, thread float* bestD2, thread uint& worstIdx, thread float& worstD2) {
-    if (d2 >= worstD2) return;
-    bestId[worstIdx] = candId;
-    bestD2[worstIdx] = d2;
-    uint wIdx = 0u;
-    float wVal = bestD2[0];
-    for (uint k = 1u; k < CAND_K; k++) {
-        if (bestD2[k] > wVal) {
-            wVal = bestD2[k];
-            wIdx = k;
-        }
-    }
-    worstIdx = wIdx;
-    worstD2 = wVal;
-}
-
-inline bool alreadyInTopK(uint candId, thread const uint* bestId) {
-    return (bestId[0] == candId) || (bestId[1] == candId) || (bestId[2] == candId) || (bestId[3] == candId);
-}
-
 // vertAdj8 stores direct mesh neighbors. vertGraph8 also includes propagation jumps.
 struct DirectNeighbors {
     uint4 first;
@@ -361,12 +340,105 @@ inline bool isDirectNeighbor(uint target, thread const DirectNeighbors& ring) {
     return any(ring.first == target) || any(ring.second == target);
 }
 
+struct StTop4 {
+    uint id0, id1, id2, id3;
+    float d0, d1, d2, d3;
+
+    inline void init(float r2) {
+        id0 = INVALID_ID; id1 = INVALID_ID; id2 = INVALID_ID; id3 = INVALID_ID;
+        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
+    }
+
+    inline bool contains(uint id) const {
+        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
+    }
+
+    inline void insert(uint id, float dist2) {
+        if (dist2 >= d3) return;
+        if (dist2 < d2) {
+            d3 = d2; id3 = id2;
+            if (dist2 < d1) {
+                d2 = d1; id2 = id1;
+                if (dist2 < d0) {
+                    d1 = d0; id1 = id0;
+                    d0 = dist2; id0 = id;
+                } else {
+                    d1 = dist2; id1 = id;
+                }
+            } else {
+                d2 = dist2; id2 = id;
+            }
+        } else {
+            d3 = dist2; id3 = id;
+        }
+    }
+};
+
+struct StVtTop4 {
+    uint id0, id1, id2, id3;
+    float d0, d1, d2, d3;
+    bool l0, l1, l2, l3;
+
+    inline void init(float r2) {
+        id0 = INVALID_ID; id1 = INVALID_ID; id2 = INVALID_ID; id3 = INVALID_ID;
+        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
+        l0 = false; l1 = false; l2 = false; l3 = false;
+    }
+
+    inline bool contains(uint id) const {
+        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
+    }
+
+    inline void insert(uint id, float dist2, bool isLocal) {
+        if (dist2 >= d3) return;
+        if (dist2 < d2) {
+            d3 = d2; id3 = id2; l3 = l2;
+            if (dist2 < d1) {
+                d2 = d1; id2 = id1; l2 = l1;
+                if (dist2 < d0) {
+                    d1 = d0; id1 = id0; l1 = l0;
+                    d0 = dist2; id0 = id; l0 = isLocal;
+                } else {
+                    d1 = dist2; id1 = id; l1 = isLocal;
+                }
+            } else {
+                d2 = dist2; id2 = id; l2 = isLocal;
+            }
+        } else {
+            d3 = dist2; id3 = id; l3 = isLocal;
+        }
+    }
+
+    // CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
+    // in slot 0 so 1-seed Graph-JFA propagates opposing-sheet contacts across tight creases,
+    // while keeping the closest remaining candidate (e.g. a 1-ring crease) in slot 1 for EE scatter.
+    inline void promoteNonLocal() {
+        if (id0 == INVALID_ID || !l0) return;
+        if (id1 != INVALID_ID && !l1) {
+            uint ti = id1; float td = d1; bool tl = l1;
+            id1 = id0; d1 = d0; l1 = l0;
+            id0 = ti;  d0 = td; l0 = tl;
+        } else if (id2 != INVALID_ID && !l2) {
+            uint ti = id2; float td = d2; bool tl = l2;
+            id2 = id1; d2 = d1; l2 = l1;
+            id1 = id0; d1 = d0; l1 = l0;
+            id0 = ti;  d0 = td; l0 = tl;
+        } else if (id3 != INVALID_ID && !l3) {
+            uint ti = id3; float td = d3; bool tl = l3;
+            id3 = id2; d3 = d2; l3 = l2;
+            id2 = id1; d2 = d1; l2 = l1;
+            id1 = id0; d1 = d0; l1 = l0;
+            id0 = ti;  d0 = td; l0 = tl;
+        }
+    }
+};
+
 inline void evalFaceCand(
     uint v, float3 p, thread const DirectNeighbors& ring, uint f,
     device const StFaceGeo* faceGeo,
-    thread uint* bestId, thread float* bestD2, thread bool* bestLocal, thread uint& worstIdx, thread float& worstD2
+    thread StVtTop4& top
 ) {
-    if (worstD2 == 0.0f || f == INVALID_ID || alreadyInTopK(f, bestId)) return;
+    if (top.d3 == 0.0f || f == INVALID_ID || top.contains(f)) return;
     const StFaceGeo g = faceGeo[f];
     uint la = as_type<uint>(g.a.w), lb = as_type<uint>(g.b.w), lc = as_type<uint>(g.c.w);
     if (v == la || v == lb || v == lc) return;
@@ -374,14 +446,13 @@ inline void evalFaceCand(
     float3 triHi = max(g.a.xyz, max(g.b.xyz, g.c.xyz));
     float3 gap = max(max(p - triHi, triLo - p), float3(0.0f));
     float gap2 = dot(gap, gap);
-    if (gap2 >= worstD2) return;
+    if (gap2 >= top.d3) return;
     float d2 = triangleDistSq(g.a.xyz, g.b.xyz, g.c.xyz, p);
-    if (d2 < worstD2) {
+    if (d2 < top.d3) {
         // Only a candidate entering Top-4 can be rejected by the crease guard.
         bool isLocal = isDirectNeighbor(la, ring) || isDirectNeighbor(lb, ring) || isDirectNeighbor(lc, ring);
         if (isLocal && d2 >= LOCAL_CREASE_R2) return;
-        bestLocal[worstIdx] = isLocal;
-        tryInsertTopK(f, d2, bestId, bestD2, worstIdx, worstD2);
+        top.insert(f, d2, isLocal);
     }
 }
 
@@ -440,29 +511,21 @@ kernel void st_prop_vt(
             }
             float trackR2 = u.queryRadius * u.queryRadius;
 
-            uint bestId[CAND_K];
-            float bestD2[CAND_K];
-            bool bestLocal[CAND_K];
-            for (uint k = 0u; k < CAND_K; k++) {
-                bestId[k] = INVALID_ID;
-                bestD2[k] = trackR2;
-                bestLocal[k] = false;
-            }
-            uint worstIdx = 0u;
-            float worstD2 = trackR2;
+            StVtTop4 top;
+            top.init(trackR2);
 
             // 1) Own temporal candidates
-            evalFaceCand(v, p, ring, own.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-            evalFaceCand(v, p, ring, own.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-            evalFaceCand(v, p, ring, own.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-            evalFaceCand(v, p, ring, own.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+            evalFaceCand(v, p, ring, own.x, faceGeo, top);
+            evalFaceCand(v, p, ring, own.y, faceGeo, top);
+            evalFaceCand(v, p, ring, own.z, faceGeo, top);
+            evalFaceCand(v, p, ring, own.w, faceGeo, top);
 
             // 1b) NN-Descent / CAGRA reverse-neighbor feedback (slots 0..2 non-local, slot 3 local crease)
             if (hasRev) {
-                evalFaceCand(v, p, ring, rev.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                evalFaceCand(v, p, ring, rev.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                evalFaceCand(v, p, ring, rev.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                evalFaceCand(v, p, ring, rev.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                evalFaceCand(v, p, ring, rev.x, faceGeo, top);
+                evalFaceCand(v, p, ring, rev.y, faceGeo, top);
+                evalFaceCand(v, p, ring, rev.z, faceGeo, top);
+                evalFaceCand(v, p, ring, rev.w, faceGeo, top);
             }
 
             // Supplement temporal propagation when no spatial hash is queried.
@@ -471,102 +534,67 @@ kernel void st_prop_vt(
                 if (nv == INVALID_ID) continue;
                 uint4 seeds = ((device const uint4*)vtCandIn)[nv];
                 if (seeds.x != INVALID_ID) {
-                    evalFaceCand(v, p, ring, seeds.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    evalFaceCand(v, p, ring, seeds.x, faceGeo, top);
                     if (effDoHash == 0u && seeds.y != INVALID_ID) {
-                        evalFaceCand(v, p, ring, seeds.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                        evalFaceCand(v, p, ring, seeds.y, faceGeo, top);
                     }
                 }
             }
 
             // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3 unless CFL triggers!
-            if (effDoHash != 0u && worstD2 > 0.0f) {
+            if (effDoHash != 0u && top.d3 > 0.0f) {
                 float invC = u.invCellSize;
                 int3 c0 = int3(floor(p * invC - 0.5f));
                 for (int dz = 0; dz <= 1; dz++) {
                     for (int dy = 0; dy <= 1; dy++) {
                         for (int dx = 0; dx <= 1; dx++) {
-                            if (worstD2 == 0.0f) break;
+                            if (top.d3 == 0.0f) break;
                             uint h = hashCell3(c0 + int3(dx, dy, dz), u.hashMask);
                             uint cnt = faceHashCount[h];
                             if (cnt == 0u) continue;
                             // Fetch low 4 slots first; only fetch high 4 slots when cnt > 4.
                             const uint4 slotsLo = ((device const uint4*)faceHashSlots)[h * 2u];
-                            evalFaceCand(v, p, ring, slotsLo.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                            if (cnt > 1u) evalFaceCand(v, p, ring, slotsLo.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                            if (cnt > 2u) evalFaceCand(v, p, ring, slotsLo.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                            if (cnt > 3u) evalFaceCand(v, p, ring, slotsLo.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                            if (cnt > 4u && worstD2 > 0.0f) {
+                            evalFaceCand(v, p, ring, slotsLo.x, faceGeo, top);
+                            if (cnt > 1u) evalFaceCand(v, p, ring, slotsLo.y, faceGeo, top);
+                            if (cnt > 2u) evalFaceCand(v, p, ring, slotsLo.z, faceGeo, top);
+                            if (cnt > 3u) evalFaceCand(v, p, ring, slotsLo.w, faceGeo, top);
+                            if (cnt > 4u && top.d3 > 0.0f) {
                                 const uint4 slotsHi = ((device const uint4*)faceHashSlots)[h * 2u + 1u];
-                                evalFaceCand(v, p, ring, slotsHi.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                                if (cnt > 5u) evalFaceCand(v, p, ring, slotsHi.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                                if (cnt > 6u) evalFaceCand(v, p, ring, slotsHi.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                                if (cnt > 7u) evalFaceCand(v, p, ring, slotsHi.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                                evalFaceCand(v, p, ring, slotsHi.x, faceGeo, top);
+                                if (cnt > 5u) evalFaceCand(v, p, ring, slotsHi.y, faceGeo, top);
+                                if (cnt > 6u) evalFaceCand(v, p, ring, slotsHi.z, faceGeo, top);
+                                if (cnt > 7u) evalFaceCand(v, p, ring, slotsHi.w, faceGeo, top);
                             }
                         }
                     }
                 }
             }
 
-            // Best-first frontier: expand the closest Top-4 face not expanded yet, once for each face the
-            // list holds before the expansion (as many faceAdj4 rows and candidate tests as expanding each
-            // of those faces). A closer face that enters the Top-4 while the frontier grows is expanded in
-            // the same step instead of the face it displaced, so the list follows a contact that slides
-            // across the opposing surface without waiting a step per ring of faces.
-            uint expansions = 0u;
-            for (uint k = 0u; k < CAND_K; k++) expansions += (bestId[k] != INVALID_ID) ? 1u : 0u;
+            // Best-first frontier: top.id0..id3 are already sorted by distance, so the first
+            // unexpanded entry is always the closest unexpanded Top-4 face.
+            uint expansions = uint(top.id0 != INVALID_ID) + uint(top.id1 != INVALID_ID)
+                            + uint(top.id2 != INVALID_ID) + uint(top.id3 != INVALID_ID);
             uint4 expanded = uint4(INVALID_ID);
             for (uint j = 0u; j < expansions; j++) {
-                uint pick = 0u;
-                float pickD2 = trackR2;
-                for (uint k = 0u; k < CAND_K; k++) {
-                    if (bestD2[k] < pickD2 && !any(expanded == bestId[k])) {
-                        pick = k;
-                        pickD2 = bestD2[k];
-                    }
-                }
-                if (pickD2 >= trackR2) break;
-                const uint seed = bestId[pick];
+                uint seed = INVALID_ID;
+                if (top.id0 != INVALID_ID && !any(expanded == top.id0)) seed = top.id0;
+                else if (top.id1 != INVALID_ID && !any(expanded == top.id1)) seed = top.id1;
+                else if (top.id2 != INVALID_ID && !any(expanded == top.id2)) seed = top.id2;
+                else if (top.id3 != INVALID_ID && !any(expanded == top.id3)) seed = top.id3;
+                if (seed == INVALID_ID) break;
                 expanded[j] = seed;
                 const uint4 adjacent = ((device const uint4*)faceAdj4)[seed];
-                for (uint k = 0u; k < 4u; k++) {
-                    evalFaceCand(v, p, ring, adjacent[k], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                }
+                evalFaceCand(v, p, ring, adjacent.x, faceGeo, top);
+                evalFaceCand(v, p, ring, adjacent.y, faceGeo, top);
+                evalFaceCand(v, p, ring, adjacent.z, faceGeo, top);
+                evalFaceCand(v, p, ring, adjacent.w, faceGeo, top);
             }
-            // CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
-            // in slot 0 so 1-seed Graph-JFA (nbr0) propagates opposing-sheet contacts across tight creases,
-            // while keeping the closest remaining candidate (e.g. a 1-ring crease) in slot 1 for EE scatter.
-            uint min0 = 0u;
-            uint bestNL = INVALID_ID;
-            float bestNLD2 = trackR2;
-            for (uint k = 0u; k < CAND_K; k++) {
-                if (bestD2[k] < bestD2[min0]) min0 = k;
-                if (bestId[k] != INVALID_ID && !bestLocal[k] && bestD2[k] < bestNLD2) {
-                    bestNLD2 = bestD2[k];
-                    bestNL = k;
-                }
-            }
-            if (bestNL != INVALID_ID) min0 = bestNL;
-            if (min0 != 0u) {
-                uint tid = bestId[0]; float td = bestD2[0]; bool tl = bestLocal[0];
-                bestId[0] = bestId[min0]; bestD2[0] = bestD2[min0]; bestLocal[0] = bestLocal[min0];
-                bestId[min0] = tid; bestD2[min0] = td; bestLocal[min0] = tl;
-            }
-            uint min1 = 1u;
-            for (uint k = 2u; k < CAND_K; k++) {
-                if (bestD2[k] < bestD2[min1]) min1 = k;
-            }
-            if (min1 != 1u) {
-                uint tid = bestId[1]; float td = bestD2[1]; bool tl = bestLocal[1];
-                bestId[1] = bestId[min1]; bestD2[1] = bestD2[min1]; bestLocal[1] = bestLocal[min1];
-                bestId[min1] = tid; bestD2[min1] = td; bestLocal[min1] = tl;
-            }
+            top.promoteNonLocal();
 
-            ((device uint4*)vtCandOut)[v] = uint4(bestId[0], bestId[1], bestId[2], bestId[3]);
+            ((device uint4*)vtCandOut)[v] = uint4(top.id0, top.id1, top.id2, top.id3);
 
             // 5) Diversity-preserving NN-Descent / CAGRA reverse-neighbor scatter:
-            //    Non-local hits scatter to opposing vertices' slots 0..2; local crease hits scatter only to
-            //    their non-adjacent opposite corner's dedicated slot 3 so creases never stomp opposing-sheet hints.
-            if (bestId[0] != INVALID_ID) {
+            if (top.id0 != INVALID_ID) {
                 uint2 vf = ((device const uint2*)vertFace2)[v];
                 uint myF0 = vf.x;
                 if (myF0 != INVALID_ID) {
@@ -575,11 +603,13 @@ kernel void st_prop_vt(
                     uint nlDone = 0u;
                     uint nlSlot = baseSlot;
                     uint corner = (v + u.detectCount) % 3u;
+                    uint ids[4] = { top.id0, top.id1, top.id2, top.id3 };
+                    bool locs[4] = { top.l0, top.l1, top.l2, top.l3 };
                     for (uint k = 0u; k < CAND_K; k++) {
-                        uint fk = bestId[k];
+                        uint fk = ids[k];
                         if (fk == INVALID_ID) continue;
                         const uint3 fv = uint3(as_type<uint>(faceGeo[fk].a.w), as_type<uint>(faceGeo[fk].b.w), as_type<uint>(faceGeo[fk].c.w));
-                        if (!bestLocal[k]) {
+                        if (!locs[k]) {
                             if (nlDone == 0u) {
                                 uint s0 = baseSlot;
                                 uint s1 = (s0 == 2u) ? 0u : (s0 + 1u);
@@ -596,7 +626,6 @@ kernel void st_prop_vt(
                             }
                             nlDone++;
                         } else {
-                            // Local crease triangle: only scatter to a corner outside v's 1-ring (dedicated slot 3)
                             uint fa = fv.x, fb = fv.y, fc = fv.z;
                             uint oppV = !isDirectNeighbor(fa, ring) ? fa : (!isDirectNeighbor(fb, ring) ? fb : (!isDirectNeighbor(fc, ring) ? fc : INVALID_ID));
                             if (oppV != INVALID_ID) {
@@ -606,12 +635,10 @@ kernel void st_prop_vt(
                     }
                 }
             }
-            for (uint k = 0u; k < CAND_K; k++) {
-                uint fid = bestId[k];
-                if (fid != INVALID_ID) {
-                    emitF[emitCnt++] = fid;
-                }
-            }
+            if (top.id0 != INVALID_ID) emitF[emitCnt++] = top.id0;
+            if (top.id1 != INVALID_ID) emitF[emitCnt++] = top.id1;
+            if (top.id2 != INVALID_ID) emitF[emitCnt++] = top.id2;
+            if (top.id3 != INVALID_ID) emitF[emitCnt++] = top.id3;
         }
     }
 
@@ -635,9 +662,9 @@ inline void evalEdgeCand(
     uint e, uint u0, uint u1, float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
     thread const DirectNeighbors& adjU0, thread const DirectNeighbors& adjU1, uint oe,
     device const StEdgeGeo* edgeGeo,
-    thread uint* bestId, thread float* bestD2, thread uint& worstIdx, thread float& worstD2
+    thread StTop4& top
 ) {
-    if (oe == INVALID_ID || oe <= e || alreadyInTopK(oe, bestId)) return;
+    if (top.d3 == 0.0f || oe == INVALID_ID || oe <= e || top.contains(oe)) return;
     const StEdgeGeo g = edgeGeo[oe];
     uint v0 = as_type<uint>(g.p0.w), v1 = as_type<uint>(g.p1.w);
     if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) return;
@@ -646,16 +673,16 @@ inline void evalEdgeCand(
     float3 d2 = q1 - q0;
     float3 gap = max(max(loP - max(q0, q1), min(q0, q1) - hiP), float3(0.0f));
     float gap2 = dot(gap, gap);
-    if (gap2 >= worstD2) return;
+    if (gap2 >= top.d3) return;
     float eLenSq = dot(d2, d2);
     float invE = (eLenSq > 1.0e-12f) ? (1.0f / eLenSq) : 0.0f;
     float dist2 = closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE);
-    if (dist2 < worstD2) {
+    if (dist2 < top.d3) {
         // Only a candidate entering Top-4 can be rejected by the crease guard.
         if (dist2 >= LOCAL_CREASE_R2 &&
             (isDirectNeighbor(v0, adjU0) || isDirectNeighbor(v1, adjU0) ||
              isDirectNeighbor(v0, adjU1) || isDirectNeighbor(v1, adjU1))) return;
-        tryInsertTopK(oe, dist2, bestId, bestD2, worstIdx, worstD2);
+        top.insert(oe, dist2);
     }
 }
 
@@ -724,23 +751,16 @@ kernel void st_prop_ee(
             const DirectNeighbors adjU0 = vertAdj8[u0];
             const DirectNeighbors adjU1 = vertAdj8[u1];
 
-            uint bestId[CAND_K];
-            float bestD2[CAND_K];
-            for (uint k = 0u; k < CAND_K; k++) {
-                bestId[k] = INVALID_ID;
-                bestD2[k] = trackR2;
-            }
-            uint worstIdx = 0u;
-            float worstD2 = trackR2;
+            StTop4 top;
+            top.init(trackR2);
 
             // 1) Own temporal candidates
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, edgeGeo, top);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, edgeGeo, top);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, edgeGeo, top);
+            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, edgeGeo, top);
 
-            // Keep the closest seed. Rotate the other probe through the retained
-            // slots on irregular meshes. Sparse lists fall back to their runner-up.
+            // Keep the closest seed. Rotate the other probe through the retained slots.
             uint secondarySlot = 1u + u.edgeProbePhase % 3u;
             for (uint k = 0u; k < 6u; k++) {
                 uint ne = edgeAdj8[gBase + k];
@@ -749,13 +769,11 @@ kernel void st_prop_ee(
                 if (seeds.x == INVALID_ID) continue;
                 uint secondary = seeds[secondarySlot];
                 if (secondary == INVALID_ID) secondary = seeds.y;
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, seeds.x, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, seeds.x, edgeGeo, top);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, edgeGeo, top);
             }
 
-            // 3) VT-Face-Derived EE: test the 3 edges of each unique face in vtCandOut[u0] U vtCandOut[u1].
-            //    When a face edge fe < e (canonical owner is fe, not e), scatter reverse hint e -> eeRevOut[fe]
-            //    instead of discarding the discovery.
+            // 3) VT-Face-Derived EE
             uint candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
             uint eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
             bool sentReverse = false;
@@ -774,20 +792,13 @@ kernel void st_prop_ee(
                         sentReverse = true;
                         atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
                     } else {
-                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, top);
                     }
                 }
             }
 
-            // 3b) Spatial probe at the owner. The endpoints' VT lists can miss faces near the middle of
-            //     a long edge, and a discovery routed to a lower-ID owner only comes back through that
-            //     owner's 4-slot reverse buffer, where a competing hint can overwrite it. So while the
-            //     face hash is fresh, an edge probes its midpoint bucket (the bucket
-            //     st_pack_insert_hash files face centroids under) when its list has an open slot, when
-            //     it routed an endpoint discovery elsewhere, or when it is longer than the query
-            //     diameter. On the step right after a build, a long edge also probes its quarter points
-            //     in that table. Reverse hints are still sent only from an open-slot probe.
-            bool openSlot = worstD2 == trackR2;
+            // 3b) Spatial probe at the owner
+            bool openSlot = top.d3 == trackR2;
             bool longEdge = aLenSq > 4.0f * trackR2;
             bool freshProbe = effDoHash != 0u && (openSlot || sentReverse || longEdge);
             bool reuseProbe = effDoHash == 0u && longEdge &&
@@ -812,21 +823,18 @@ kernel void st_prop_ee(
                                     atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e, memory_order_relaxed);
                                 }
                             } else {
-                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, top);
                             }
                         }
                     }
                 }
             }
 
-            // A contact near a tip can put the opposing face centroid on either side of the
-            // owner's midpoint cell. On a fresh hash an otherwise empty long edge can seed its
-            // own list from the neighboring cells, before the first frame is emitted.
-            if (freshProbe && longEdge && bestId[0] == INVALID_ID) {
+            // Center-to-tip first-frame crossing recovery on empty long edges
+            if (freshProbe && longEdge && top.id0 == INVALID_ID) {
                 const float3 midpoint = (p0 + p1) * (0.5f * u.invCellSize);
                 int3 home = int3(floor(midpoint));
-                for (uint j = 1u; j < 27u && bestId[0] == INVALID_ID; ++j) {
-                    // Each axis visits offsets 0, +1, -1. Probe zero was the home cell.
+                for (uint j = 1u; j < 27u && top.id0 == INVALID_ID; ++j) {
                     int3 digit = int3(j % 3u, (j / 3u) % 3u, j / 9u);
                     int3 cell = home + select(digit, int3(-1), digit == 2);
                     uint h = hashCell3(cell, u.hashMask);
@@ -835,31 +843,24 @@ kernel void st_prop_ee(
                         uint base = faceHashSlots[h * 8u + s] * 3u;
                         for (uint k = 0u; k < 3u; ++k) {
                             uint fe = faceEdges[base + k];
-                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, top);
                         }
                     }
                 }
             }
 
-            // 3c) NN-Descent / CAGRA reverse-neighbor feedback (evaluated after step 3b so midpoint
-            //     bucket seeding still runs when an edge has open slots before reverse hints arrive)
+            // 3c) NN-Descent / CAGRA reverse-neighbor feedback
             if (hasRevE) {
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, edgeGeo, top);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, edgeGeo, top);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, edgeGeo, top);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, edgeGeo, top);
             }
 
-            // 4) Post-JFA 1-ring edge expansion around the closest edge and one other Top-4 entry (with canonical reverse scatter for ne < e)
-            uint min0 = 0u;
-            for (uint k = 1u; k < CAND_K; k++) {
-                if (bestD2[k] < bestD2[min0]) min0 = k;
-            }
-            // Split the four expansion probes: two around the closest entry and two around a rotating
-            // other live entry. The closest entry can be a same-surface neighbour while the missed
-            // partners sit next to another entry, often on the opposing surface.
-            uint seedA = bestId[min0];
-            uint seedB = bestId[(min0 + 1u + (u.edgeProbePhase % 3u)) & 3u];
+            // 4) Post-JFA 1-ring edge expansion around the closest edge (top.id0) and a rotating other Top-4 entry
+            uint seedA = top.id0;
+            uint rot = u.edgeProbePhase % 3u;
+            uint seedB = (rot == 0u) ? top.id1 : ((rot == 1u) ? top.id2 : top.id3);
             if (seedB == INVALID_ID) seedB = seedA;
             uint slotBase = 2u * u.edgeProbePhase;
             if (seedA != INVALID_ID) {
@@ -871,35 +872,16 @@ kernel void st_prop_ee(
                     if (ne < e) {
                         atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
                     } else {
-                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, top);
                     }
                 }
-                for (uint k = 0u; k < CAND_K; k++) {
-                    if (bestD2[k] < bestD2[min0]) min0 = k;
-                }
-            }
-            if (min0 != 0u) {
-                uint tid = bestId[0]; float td = bestD2[0];
-                bestId[0] = bestId[min0]; bestD2[0] = bestD2[min0];
-                bestId[min0] = tid; bestD2[min0] = td;
-            }
-            uint min1 = 1u;
-            for (uint k = 2u; k < CAND_K; k++) {
-                if (bestD2[k] < bestD2[min1]) min1 = k;
-            }
-            if (min1 != 1u) {
-                uint tid = bestId[1]; float td = bestD2[1];
-                bestId[1] = bestId[min1]; bestD2[1] = bestD2[min1];
-                bestId[min1] = tid; bestD2[min1] = td;
             }
 
-            ((device uint4*)eeCandOut)[e] = uint4(bestId[0], bestId[1], bestId[2], bestId[3]);
-            for (uint k = 0u; k < CAND_K; k++) {
-                uint oid = bestId[k];
-                if (oid != INVALID_ID && oid > e) {
-                    emitE[emitCnt++] = oid;
-                }
-            }
+            ((device uint4*)eeCandOut)[e] = uint4(top.id0, top.id1, top.id2, top.id3);
+            if (top.id0 != INVALID_ID && top.id0 > e) emitE[emitCnt++] = top.id0;
+            if (top.id1 != INVALID_ID && top.id1 > e) emitE[emitCnt++] = top.id1;
+            if (top.id2 != INVALID_ID && top.id2 > e) emitE[emitCnt++] = top.id2;
+            if (top.id3 != INVALID_ID && top.id3 > e) emitE[emitCnt++] = top.id3;
         }
     }
 
