@@ -726,12 +726,13 @@ __global__ void st_prop_ee_kernel(
                 const int mx = static_cast<int>(floorf(midpoint.x));
                 const int my = static_cast<int>(floorf(midpoint.y));
                 const int mz = static_cast<int>(floorf(midpoint.z));
-                const int dx = midpoint.x - mx >= 0.5f ? 1 : -1;
-                const int dy = midpoint.y - my >= 0.5f ? 1 : -1;
-                const int dz = midpoint.z - mz >= 0.5f ? 1 : -1;
-                for (uint32_t j = 1u; j < 8u && bestId[0] == INVALID_ID; ++j) {
-                    const uint32_t h = hashCell3(mx + ((j & 1u) ? dx : 0), my + ((j & 2u) ? dy : 0),
-                                                 mz + ((j & 4u) ? dz : 0), u.hashMask);
+                for (uint32_t j = 1u; j < 27u && bestId[0] == INVALID_ID; ++j) {
+                    // Each axis visits offsets 0, +1, -1. Probe zero was the home cell.
+                    const int dx = static_cast<int>(j % 3u);
+                    const int dy = static_cast<int>((j / 3u) % 3u);
+                    const int dz = static_cast<int>(j / 9u);
+                    const uint32_t h = hashCell3(mx + (dx == 2 ? -1 : dx), my + (dy == 2 ? -1 : dy),
+                                                 mz + (dz == 2 ? -1 : dz), u.hashMask);
                     uint32_t count = __ldg(faceHashCount + h);
                     if (count > HASH_SLOTS_VT) count = HASH_SLOTS_VT;
                     for (uint32_t s = 0u; s < count; ++s) {
@@ -739,11 +740,7 @@ __global__ void st_prop_ee_kernel(
                         #pragma unroll
                         for (uint32_t k = 0u; k < 3u; ++k) {
                             const uint32_t fe = __ldg(faceEdges + base + k);
-                            if (fe < e) {
-                                atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
-                            } else {
-                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-                            }
+                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
                         }
                     }
                 }

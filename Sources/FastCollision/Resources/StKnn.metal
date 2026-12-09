@@ -775,22 +775,17 @@ kernel void st_prop_ee(
             if (freshProbe && longEdge && bestId[0] == INVALID_ID) {
                 const float3 midpoint = (p0 + p1) * (0.5f * u.invCellSize);
                 int3 home = int3(floor(midpoint));
-                int3 towardFace = select(int3(-1), int3(1), midpoint - float3(home) >= 0.5f);
-                for (uint j = 1u; j < 8u && bestId[0] == INVALID_ID; ++j) {
-                    int3 cell = home + int3((j & 1u) ? towardFace.x : 0,
-                                            (j & 2u) ? towardFace.y : 0,
-                                            (j & 4u) ? towardFace.z : 0);
+                for (uint j = 1u; j < 27u && bestId[0] == INVALID_ID; ++j) {
+                    // Each axis visits offsets 0, +1, -1. Probe zero was the home cell.
+                    int3 digit = int3(j % 3u, (j / 3u) % 3u, j / 9u);
+                    int3 cell = home + select(digit, int3(-1), digit == 2);
                     uint h = hashCell3(cell, u.hashMask);
                     uint count = min(faceHashCount[h], HASH_SLOTS_VT);
                     for (uint s = 0u; s < count; ++s) {
                         uint base = faceHashSlots[h * 8u + s] * 3u;
                         for (uint k = 0u; k < 3u; ++k) {
                             uint fe = faceEdges[base + k];
-                            if (fe < e) {
-                                atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e, memory_order_relaxed);
-                            } else {
-                                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
-                            }
+                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
                         }
                     }
                 }
