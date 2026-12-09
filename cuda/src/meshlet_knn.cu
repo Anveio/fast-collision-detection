@@ -217,7 +217,7 @@ __device__ __forceinline__ float msTriDistSqBounded(float3 a, float3 b, float3 c
     const float nn = f3_dot(n, n);
     if (nn <= 0.0f) {
         float collapsedD2;
-        if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
+        if (fcd_collapsed_tri_dist_sq(a, b, c, p, collapsedD2)) return collapsedD2;
     }
     const float dPlane = f3_dot(ap, n);
     if (dPlane * dPlane > r2 * nn) return 1.0e20f;
