@@ -1,0 +1,232 @@
+<svg viewBox="0 0 1050 342" xmlns="http://www.w3.org/2000/svg" style="background:#ffffff;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;">
+  <defs>
+    <marker id="wl-ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb" />
+    </marker>
+    <marker id="wl-ao" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#ea580c" />
+    </marker>
+    <marker id="wl-at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0d9488" />
+    </marker>
+    <marker id="wl-ag" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#94a3b8" />
+    </marker>
+    <clipPath id="clip-a"><rect x="8" y="30" width="508" height="296" /></clipPath>
+    <clipPath id="clip-b"><rect x="534" y="30" width="508" height="296" /></clipPath>
+  </defs>
+
+  <!-- Vertical divider -->
+  <line x1="525" y1="32" x2="525" y2="328" stroke="#e4e4e7" stroke-width="1" />
+
+  <!-- Panel headers -->
+  <text x="262" y="20" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">(a) Convexity Proof on Sheet <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">S</tspan></text>
+  <text x="788" y="20" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">(b) Exact <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">K</tspan>−1 Best-First Wing Frontier (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">K</tspan>=4)</text>
+
+  <!-- ==================== PANEL (a): CONVEXITY PROOF ==================== -->
+  <g clip-path="url(#clip-a)">
+    <!-- Concentric convex level sets of phi(y) = dist(y, e) centered at a=(165, 168) -->
+    <ellipse cx="165" cy="168" rx="198" ry="122" fill="#f8fafc" fill-opacity="0.6" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="5 3.5" />
+    <ellipse cx="165" cy="168" rx="146" ry="90" fill="#eff6ff" fill-opacity="0.45" stroke="#93c5fd" stroke-width="1" stroke-dasharray="4 3" />
+    <ellipse cx="165" cy="168" rx="94" ry="58" fill="#fff7ed" fill-opacity="0.45" stroke="#fdba74" stroke-width="1" stroke-dasharray="3.5 2.5" />
+    <ellipse cx="165" cy="168" rx="46" ry="28" fill="#fef2f2" fill-opacity="0.55" stroke="#fca5a5" stroke-width="1" stroke-dasharray="3 2" />
+
+    <!-- Highlighted final triangle T=(M3, U3, M4) incident to g -->
+    <polygon points="284,134 360,94 368,192" fill="#ffedd5" fill-opacity="0.82" />
+
+    <!-- Background triangulated mesh on sheet S -->
+    <g stroke="#cbd5e1" stroke-width="1.35" stroke-linejoin="round" fill="none">
+      <!-- Row connections -->
+      <polyline points="62,168 122,164 208,172 284,134 360,94 432,126" />
+      <polyline points="96,98 176,92 262,84 360,94" />
+      <polyline points="98,242 184,244 276,238 368,192 442,216" />
+      <!-- Cross / diagonal triangulation edges -->
+      <line x1="62" y1="168" x2="96" y2="98" />
+      <line x1="62" y1="168" x2="98" y2="242" />
+      <line x1="122" y1="164" x2="96" y2="98" />
+      <line x1="122" y1="164" x2="176" y2="92" />
+      <line x1="122" y1="164" x2="98" y2="242" />
+      <line x1="122" y1="164" x2="184" y2="244" />
+      <line x1="208" y1="172" x2="176" y2="92" />
+      <line x1="208" y1="172" x2="262" y2="84" />
+      <line x1="208" y1="172" x2="184" y2="244" />
+      <line x1="208" y1="172" x2="276" y2="238" />
+      <line x1="262" y1="84" x2="284" y2="134" />
+      <line x1="284" y1="134" x2="276" y2="238" />
+      <line x1="284" y1="134" x2="368" y2="192" />
+      <line x1="360" y1="94" x2="368" y2="192" />
+      <line x1="360" y1="94" x2="442" y2="216" />
+      <line x1="432" y1="126" x2="442" y2="216" />
+      <line x1="432" y1="126" x2="368" y2="192" />
+      <line x1="276" y1="238" x2="352" y2="268" />
+      <line x1="368" y1="192" x2="352" y2="268" />
+    </g>
+
+    <!-- Other wing of g (subtle orange dashed) -->
+    <line x1="284" y1="134" x2="360" y2="94" stroke="#f97316" stroke-width="2.0" stroke-dasharray="4 2.5" stroke-linecap="round" />
+
+    <!-- Strictly closer wing w = (M3, M4) in W(g) -->
+    <line x1="284" y1="134" x2="368" y2="192" stroke="#ea580c" stroke-width="4.2" stroke-linecap="round" />
+
+    <!-- Nearest edge g1 = (V0, V1) -->
+    <line x1="122" y1="164" x2="208" y2="172" stroke="#dc2626" stroke-width="4.6" stroke-linecap="round" />
+
+    <!-- Target edge g = (U3, M4) -->
+    <line x1="360" y1="94" x2="368" y2="192" stroke="#18181b" stroke-width="4.4" stroke-linecap="round" />
+
+    <!-- Convexity line segment (a, z) -->
+    <line x1="165" y1="168" x2="357" y2="153" stroke="#2563eb" stroke-width="2.2" stroke-dasharray="5 3" marker-end="url(#wl-ab)" />
+
+    <!-- Mesh vertices -->
+    <g fill="#ffffff" stroke="#64748b" stroke-width="1.3">
+      <circle cx="62" cy="168" r="2.8" />
+      <circle cx="96" cy="98" r="2.8" />
+      <circle cx="176" cy="92" r="2.8" />
+      <circle cx="262" cy="84" r="2.8" />
+      <circle cx="98" cy="242" r="2.8" />
+      <circle cx="184" cy="244" r="2.8" />
+      <circle cx="276" cy="238" r="2.8" />
+      <circle cx="432" cy="126" r="2.8" />
+      <circle cx="442" cy="216" r="2.8" />
+      <circle cx="352" cy="268" r="2.8" />
+      <circle cx="122" cy="164" r="3.6" stroke="#dc2626" stroke-width="1.6" />
+      <circle cx="208" cy="172" r="3.6" stroke="#dc2626" stroke-width="1.6" />
+      <circle cx="284" cy="134" r="3.6" stroke="#ea580c" stroke-width="1.6" />
+      <circle cx="360" cy="94" r="3.6" stroke="#18181b" stroke-width="1.6" />
+      <circle cx="368" cy="192" r="3.6" stroke="#18181b" stroke-width="1.6" />
+    </g>
+
+    <!-- Key points: a (on g1), p* (crossing on wing w), z (on g) -->
+    <circle cx="165" cy="168" r="4.2" fill="#dc2626" stroke="#ffffff" stroke-width="1.3" />
+    <circle cx="318" cy="156" r="4.2" fill="#ea580c" stroke="#ffffff" stroke-width="1.3" />
+    <circle cx="364.8" cy="152.5" r="4.2" fill="#18181b" stroke="#ffffff" stroke-width="1.3" />
+
+    <!-- Mathematical labels -->
+    <text x="165" y="155" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13.5" font-weight="700" font-style="italic" fill="#dc2626">a</text>
+    <text x="165" y="189" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#dc2626">g<tspan dy="3" font-size="9.5" font-style="normal">1</tspan><tspan dy="-3" font-size="10.5" font-style="normal" font-weight="400"> (nearest)</tspan></text>
+
+    <text x="383" y="138" text-anchor="start" font-family="Times New Roman,Georgia,serif" font-size="14" font-weight="700" font-style="italic" fill="#18181b">g</text>
+    <text x="381" y="158" text-anchor="start" font-family="Times New Roman,Georgia,serif" font-size="13" font-style="italic" fill="#18181b">z</text>
+
+    <text x="307" y="187" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#c2410c">w ∈ W(g)</text>
+    <text x="323" y="146" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="12.5" font-weight="700" font-style="italic" fill="#c2410c">p<tspan dy="-4" font-size="9" font-style="normal">*</tspan></text>
+
+    <!-- Convexity callout -->
+    <rect x="34" y="42" width="222" height="34" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#dbeafe" stroke-width="1" />
+    <text x="44" y="56" font-size="10.6" font-weight="600" fill="#1e40af">Convex bowl <tspan font-family="Times New Roman,Georgia,serif" font-style="italic" font-size="11.5">φ</tspan>(<tspan font-family="Times New Roman,Georgia,serif" font-style="italic" font-size="11.5">y</tspan>) = dist(<tspan font-family="Times New Roman,Georgia,serif" font-style="italic" font-size="11.5">y</tspan>, <tspan font-family="Times New Roman,Georgia,serif" font-style="italic" font-size="11.5">e</tspan>)</text>
+    <text x="44" y="70" font-size="10.2" fill="#334155">On (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">a</tspan>, <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">z</tspan>): <tspan font-family="Times New Roman,Georgia,serif" font-style="italic" font-weight="700" fill="#c2410c">φ(p*) &lt; φ(z)</tspan> ⇒ wing <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">w</tspan> is closer</text>
+
+    <!-- Legend (a) -->
+    <g transform="translate(34, 304)" font-size="10.5" fill="#3f3f46">
+      <line x1="0" y1="0" x2="16" y2="0" stroke="#dc2626" stroke-width="3.2" />
+      <text x="21" y="3.5">Nearest edge <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">1</tspan></text>
+      <line x1="126" y1="0" x2="142" y2="0" stroke="#ea580c" stroke-width="3.2" />
+      <text x="147" y="3.5">Closer wing <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">w</tspan></text>
+      <line x1="252" y1="0" x2="268" y2="0" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 2.5" />
+      <text x="273" y="3.5">Segment (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">a</tspan>, <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">z</tspan>)</text>
+      <line x1="378" y1="0" x2="394" y2="0" stroke="#18181b" stroke-width="3.2" />
+      <text x="399" y="3.5">Target <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan></text>
+    </g>
+  </g>
+
+  <!-- ==================== PANEL (b): K-1 BEST-FIRST WING FRONTIER ==================== -->
+  <g clip-path="url(#clip-b)">
+    <!-- Subtle level sets centered at (706, 168) -->
+    <ellipse cx="706" cy="168" rx="188" ry="116" fill="#f8fafc" fill-opacity="0.55" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="5 3.5" />
+    <ellipse cx="706" cy="168" rx="134" ry="82" fill="#f0fdfa" fill-opacity="0.35" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 3" />
+    <ellipse cx="706" cy="168" rx="76" ry="48" fill="#fff7ed" fill-opacity="0.4" stroke="#fed7aa" stroke-width="1" stroke-dasharray="3.5 2.5" />
+
+    <!-- Shaded triangles swept by the 3 expansions -->
+    <polygon points="660,164 748,172 712,102" fill="#fef2f2" fill-opacity="0.65" />
+    <polygon points="748,172 712,102 798,108" fill="#fff7ed" fill-opacity="0.7" />
+    <polygon points="748,172 798,108 836,168" fill="#f0fdfa" fill-opacity="0.7" />
+
+    <!-- Background mesh -->
+    <g stroke="#cbd5e1" stroke-width="1.35" stroke-linejoin="round" fill="none">
+      <polyline points="592,168 660,164 748,172 836,168 920,162" />
+      <polyline points="626,104 712,102 798,108 886,104" />
+      <polyline points="628,240 714,244 804,238 892,232" />
+      <line x1="592" y1="168" x2="626" y2="104" />
+      <line x1="592" y1="168" x2="628" y2="240" />
+      <line x1="660" y1="164" x2="626" y2="104" />
+      <line x1="660" y1="164" x2="712" y2="102" />
+      <line x1="660" y1="164" x2="628" y2="240" />
+      <line x1="660" y1="164" x2="714" y2="244" />
+      <line x1="748" y1="172" x2="714" y2="244" />
+      <line x1="748" y1="172" x2="804" y2="238" />
+      <line x1="836" y1="168" x2="804" y2="238" />
+      <line x1="836" y1="168" x2="886" y2="104" />
+      <line x1="836" y1="168" x2="892" y2="232" />
+      <line x1="886" y1="104" x2="920" y2="162" />
+      <line x1="920" y1="162" x2="892" y2="232" />
+      <line x1="798" y1="108" x2="836" y2="168" />
+      <line x1="712" y1="102" x2="798" y2="108" />
+    </g>
+
+    <!-- Ranked Top-4 edges discovered by 3 expansions -->
+    <!-- g1 (foothold, #1) -->
+    <line x1="660" y1="164" x2="748" y2="172" stroke="#dc2626" stroke-width="4.6" stroke-linecap="round" />
+    <!-- g2 (#2, wing of g1) -->
+    <line x1="748" y1="172" x2="712" y2="102" stroke="#ea580c" stroke-width="4.2" stroke-linecap="round" />
+    <!-- g3 (#3, wing of g2) -->
+    <line x1="748" y1="172" x2="798" y2="108" stroke="#0d9488" stroke-width="3.8" stroke-linecap="round" />
+    <!-- g4 (#4, wing of g3) -->
+    <line x1="748" y1="172" x2="836" y2="168" stroke="#2563eb" stroke-width="3.4" stroke-linecap="round" />
+
+    <!-- Outer edge showing 4th expansion is beyond d4 -->
+    <line x1="836" y1="168" x2="886" y2="104" stroke="#94a3b8" stroke-width="2.2" stroke-dasharray="3.5 2.5" stroke-linecap="round" />
+
+    <!-- Best-first expansion arrows -->
+    <!-- Exp 1: g1 -> g2 -->
+    <path d="M 696 160 Q 694 134 720 132" fill="none" stroke="#ea580c" stroke-width="1.8" marker-end="url(#wl-ao)" />
+    <!-- Exp 2: g2 -> g3 -->
+    <path d="M 738 128 Q 756 114 770 130" fill="none" stroke="#0d9488" stroke-width="1.8" marker-end="url(#wl-at)" />
+    <!-- Exp 3: g3 -> g4 -->
+    <path d="M 786 138 Q 802 146 798 164" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#wl-ab)" />
+    <!-- Saturated 4th exp -->
+    <path d="M 818 162 Q 838 142 856 138" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#wl-ag)" />
+
+    <!-- Mesh vertices -->
+    <g fill="#ffffff" stroke="#64748b" stroke-width="1.3">
+      <circle cx="592" cy="168" r="2.8" />
+      <circle cx="626" cy="104" r="2.8" />
+      <circle cx="628" cy="240" r="2.8" />
+      <circle cx="714" cy="244" r="2.8" />
+      <circle cx="804" cy="238" r="2.8" />
+      <circle cx="886" cy="104" r="2.8" />
+      <circle cx="920" cy="162" r="2.8" />
+      <circle cx="892" cy="232" r="2.8" />
+      <circle cx="660" cy="164" r="3.6" stroke="#dc2626" stroke-width="1.6" />
+      <circle cx="748" cy="172" r="3.8" stroke="#18181b" stroke-width="1.7" />
+      <circle cx="712" cy="102" r="3.6" stroke="#ea580c" stroke-width="1.6" />
+      <circle cx="798" cy="108" r="3.6" stroke="#0d9488" stroke-width="1.6" />
+      <circle cx="836" cy="168" r="3.6" stroke="#2563eb" stroke-width="1.6" />
+    </g>
+
+    <!-- Edge rank labels -->
+    <text x="698" y="187" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#dc2626">g<tspan dy="3" font-size="9.5" font-style="normal">1</tspan></text>
+    <text x="716" y="92" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#c2410c">g<tspan dy="3" font-size="9.5" font-style="normal">2</tspan></text>
+    <text x="803" y="97" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#0f766e">g<tspan dy="3" font-size="9.5" font-style="normal">3</tspan></text>
+    <text x="800" y="187" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#1d4ed8">g<tspan dy="3" font-size="9.5" font-style="normal">4</tspan></text>
+    <rect x="904" y="122" width="66" height="30" rx="2" fill="#ffffff" fill-opacity="0.9" />
+    <text x="910" y="135" text-anchor="start" font-size="10" fill="#64748b">4th exp.</text>
+    <text x="910" y="147" text-anchor="start" font-size="10" fill="#64748b">(<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">d</tspan> &gt; <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">d</tspan><tspan dy="2" font-size="8">4</tspan><tspan dy="-2">)</tspan></text>
+
+    <!-- Saturation callout box -->
+    <rect x="556" y="42" width="218" height="34" rx="3" fill="#ffffff" fill-opacity="0.92" stroke="#e4e4e7" stroke-width="1" />
+    <text x="566" y="56" font-size="10.6" font-weight="600" fill="#18181b">Guaranteed 1-Substep Sweep (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic" font-size="11.5">K</tspan>−1 = 3)</text>
+    <text x="566" y="70" font-size="10.2" fill="#3f3f46">Expand <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">W</tspan>(<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">1</tspan><tspan dy="-2">), </tspan><tspan font-family="Times New Roman,Georgia,serif" font-style="italic">W</tspan>(<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">2</tspan><tspan dy="-2">), </tspan><tspan font-family="Times New Roman,Georgia,serif" font-style="italic">W</tspan>(<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">3</tspan><tspan dy="-2">) ⇒ full Top-4</tspan></text>
+
+    <!-- Legend (b) -->
+    <g transform="translate(556, 304)" font-size="10.5" fill="#3f3f46">
+      <line x1="0" y1="0" x2="15" y2="0" stroke="#dc2626" stroke-width="3.2" />
+      <text x="20" y="3.5">Foothold <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">1</tspan></text>
+      <line x1="106" y1="0" x2="121" y2="0" stroke="#ea580c" stroke-width="3.0" />
+      <text x="126" y="3.5">Exp. 1 (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">2</tspan><tspan dy="-2">)</tspan></text>
+      <line x1="210" y1="0" x2="225" y2="0" stroke="#0d9488" stroke-width="3.0" />
+      <text x="230" y="3.5">Exp. 2 (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">3</tspan><tspan dy="-2">)</tspan></text>
+      <line x1="314" y1="0" x2="329" y2="0" stroke="#2563eb" stroke-width="3.0" />
+      <text x="334" y="3.5">Exp. 3 (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">4</tspan><tspan dy="-2">)</tspan></text>
+    </g>
+  </g>
+</svg>
