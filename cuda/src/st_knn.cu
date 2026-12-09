@@ -142,6 +142,31 @@ __global__ void st_clear_hash_kernel(
     }
 }
 
+// Faces spanning more cells than this on one axis are filed in every cell their bounds touch,
+// up to WIDE_FACE_MAX_CELLS cells (beyond that, centroid only). Those extra entries only take
+// free slots (extra = true): they never displace a face filed under its own centroid.
+constexpr int32_t WIDE_FACE_SPAN = 2;
+constexpr uint32_t WIDE_FACE_MAX_CELLS = 4096u;
+
+__device__ __forceinline__ void fileFaceInBucket(
+    uint32_t f, uint32_t h, uint32_t detectCount,
+    uint32_t* __restrict__ faceHashCount, uint32_t* __restrict__ faceHashSlots, bool extra
+) {
+    const uint32_t slot = atomicAdd(faceHashCount + h, 1u);
+    if (slot < HASH_SLOTS_VT) {
+        faceHashSlots[h * 8u + slot] = f;
+    } else if (!extra) {
+        uint32_t x = f ^ (detectCount * 2654435761u);
+        x ^= x >> 16u;
+        x *= 2246822519u;
+        x ^= x >> 13u;
+        const uint32_t r = x % (slot + 1u);
+        if (r < HASH_SLOTS_VT) {
+            faceHashSlots[h * 8u + r] = f;
+        }
+    }
+}
+
 // ---------- Kernel 2: Per-Step Geometry Records + Lossy Rotating Direct-Slot Face Sampler ----------
 // Launched on every step over max(faceCount, edgeCount) threads. The records are always
 // rewritten; a face is filed in the hash only when this step refreshes it (u.doHash, or the
@@ -194,20 +219,26 @@ __global__ void st_pack_insert_hash_kernel(
     const int32_t ix = static_cast<int32_t>(floorf(cx * u.invHashCell));
     const int32_t iy = static_cast<int32_t>(floorf(cy * u.invHashCell));
     const int32_t iz = static_cast<int32_t>(floorf(cz * u.invHashCell));
-    const uint32_t h = hashCell3(ix, iy, iz, u.hashMask);
-    const uint32_t slot = atomicAdd(faceHashCount + h, 1u);
-    if (slot < HASH_SLOTS_VT) {
-        faceHashSlots[h * 8u + slot] = f;
-    } else {
-        uint32_t x = f ^ (u.detectCount * 2654435761u);
-        x ^= x >> 16u;
-        x *= 2246822519u;
-        x ^= x >> 13u;
-        const uint32_t r = x % (slot + 1u);
-        if (r < HASH_SLOTS_VT) {
-            faceHashSlots[h * 8u + r] = f;
-        }
-    }
+    // A face is filed under its centroid's cell. A face wider than WIDE_FACE_SPAN cells on
+    // some axis would then be invisible from most of its own area (a coarse mesh over a fine
+    // one, where the cell follows the fine mesh), so file it in every cell its bounds touch.
+    const int32_t lx = static_cast<int32_t>(floorf(fminf(a.x, fminf(b.x, c.x)) * u.invHashCell));
+    const int32_t ly = static_cast<int32_t>(floorf(fminf(a.y, fminf(b.y, c.y)) * u.invHashCell));
+    const int32_t lz = static_cast<int32_t>(floorf(fminf(a.z, fminf(b.z, c.z)) * u.invHashCell));
+    const int32_t hx = static_cast<int32_t>(floorf(fmaxf(a.x, fmaxf(b.x, c.x)) * u.invHashCell));
+    const int32_t hy = static_cast<int32_t>(floorf(fmaxf(a.y, fmaxf(b.y, c.y)) * u.invHashCell));
+    const int32_t hz = static_cast<int32_t>(floorf(fmaxf(a.z, fmaxf(b.z, c.z)) * u.invHashCell));
+    const int32_t sx = hx - lx + 1, sy = hy - ly + 1, sz = hz - lz + 1;
+    const bool wide = max(sx, max(sy, sz)) > WIDE_FACE_SPAN
+                   && static_cast<uint32_t>(sx) * static_cast<uint32_t>(sy) * static_cast<uint32_t>(sz) <= WIDE_FACE_MAX_CELLS;
+    const int32_t x0 = wide ? lx : ix, x1 = wide ? hx : ix;
+    const int32_t y0 = wide ? ly : iy, y1 = wide ? hy : iy;
+    const int32_t z0 = wide ? lz : iz, z1 = wide ? hz : iz;
+    for (int32_t z = z0; z <= z1; ++z)
+        for (int32_t y = y0; y <= y1; ++y)
+            for (int32_t x = x0; x <= x1; ++x)
+                fileFaceInBucket(f, hashCell3(x, y, z, u.hashMask), u.detectCount, faceHashCount, faceHashSlots,
+                                 x != ix || y != iy || z != iz);
 }
 
 // ---------- Top-4 Register Cache Helpers ----------

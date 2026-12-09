@@ -243,6 +243,29 @@ kernel void st_clear_hash(
     }
 }
 
+// Faces spanning more cells than this on one axis are filed in every cell their bounds touch,
+// up to WIDE_FACE_MAX_CELLS cells (beyond that, centroid only). Those extra entries only take
+// free slots (extra = true): they never displace a face filed under its own centroid.
+constant int WIDE_FACE_SPAN = 2;
+constant uint WIDE_FACE_MAX_CELLS = 4096u;
+
+inline void fileFaceInBucket(uint f, uint h, uint detectCount,
+                             device atomic_uint* faceHashCount, device uint* faceHashSlots, bool extra = false) {
+    uint slot = atomic_fetch_add_explicit(&faceHashCount[h], 1u, memory_order_relaxed);
+    if (slot < HASH_SLOTS_VT) {
+        faceHashSlots[h * 8u + slot] = f;
+    } else if (!extra) {
+        uint x = f ^ (detectCount * 2654435761u);
+        x ^= x >> 16u;
+        x *= 2246822519u;
+        x ^= x >> 13u;
+        uint r = x % (slot + 1u);
+        if (r < HASH_SLOTS_VT) {
+            faceHashSlots[h * 8u + r] = f;
+        }
+    }
+}
+
 // ---------- Kernel 2: Per-Step Geometry Records + Lossy Rotating Direct-Slot Face Sampler ----------
 // Dispatched on every step over max(faceCount, edgeCount) threads. The records are always
 // rewritten; a face is filed in the hash only when this step refreshes it (u.doHash, or the
@@ -288,19 +311,21 @@ kernel void st_pack_insert_hash(
         if (!refresh) return;
         float3 cent = (a + b + c) * (1.0f / 3.0f);
         int3 cell = int3(floor(cent * u.invCellSize));
-        uint h = hashCell3(cell, u.hashMask);
-        uint slot = atomic_fetch_add_explicit(&faceHashCount[h], 1u, memory_order_relaxed);
-        if (slot < HASH_SLOTS_VT) {
-            faceHashSlots[h * 8u + slot] = f;
-        } else {
-            uint x = f ^ (u.detectCount * 2654435761u);
-            x ^= x >> 16u;
-            x *= 2246822519u;
-            x ^= x >> 13u;
-            uint r = x % (slot + 1u);
-            if (r < HASH_SLOTS_VT) {
-                faceHashSlots[h * 8u + r] = f;
-            }
+        // A face is filed under its centroid's cell. A face wider than WIDE_FACE_SPAN cells on
+        // some axis would then be invisible from most of its own area (a coarse mesh over a fine
+        // one, where the cell follows the fine mesh), so file it in every cell its bounds touch.
+        int3 lo = int3(floor(min(a, min(b, c)) * u.invCellSize));
+        int3 hi = int3(floor(max(a, max(b, c)) * u.invCellSize));
+        int3 span = hi - lo + 1;
+        bool wide = max(span.x, max(span.y, span.z)) > WIDE_FACE_SPAN
+                 && uint(span.x) * uint(span.y) * uint(span.z) <= WIDE_FACE_MAX_CELLS;
+        int3 c0 = wide ? lo : cell;
+        int3 c1 = wide ? hi : cell;
+        for (int z = c0.z; z <= c1.z; z++)
+        for (int y = c0.y; y <= c1.y; y++)
+        for (int x = c0.x; x <= c1.x; x++) {
+            bool home = all(int3(x, y, z) == cell);
+            fileFaceInBucket(f, hashCell3(int3(x, y, z), u.hashMask), u.detectCount, faceHashCount, faceHashSlots, !home);
         }
     }
 }
