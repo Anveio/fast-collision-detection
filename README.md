@@ -118,6 +118,30 @@ det = CollisionDetector(rest_positions, faces, backend="st-knn", query_radius=0.
 vt_pairs, ee_pairs, gpu_ms = det.detect(positions)
 ```
 
+## Pure Warp backend
+
+`python/fast_collision_warp.py` implements spatio-temporal top-four collision detection with Warp kernels. It supports device arrays, CUDA Graph replay, and compact device output without a custom C++ extension. Python 3.11+ and Warp 1.20+ are required.
+
+```bash
+uv sync --locked
+PYTHONPATH=python uv run python your_solver.py
+# Compare against the unchanged CUDA implementations and Suite v3 oracle:
+bash scripts/score_warp.sh --json .build/cuda/warp_results.json
+```
+
+```python
+from fast_collision_warp import WarpCollisionDetector
+
+det = WarpCollisionDetector(rest_positions, faces, query_radius=0.0075)
+vt_pairs, ee_pairs = det.detect(positions)  # NumPy input/output
+# Or enqueue directly with a contiguous wp.array[wp.vec3]:
+det.encode(positions_gpu)
+```
+
+See [usage, implementation, and measured results](docs/warp.md) for graph integration, approximation limits, and benchmark methodology. Reserve the GPU when benchmarking on a shared machine.
+
+On an NVIDIA L40 with CUDA 13.4, the pure Warp implementation totals **0.651 ms** across Suite v3 versus **0.979 ms** for current CUDA ST-kNN (**1.50× faster**) and **1.631 ms** for CUDA BVH8 (**2.50× faster**). Average VT recall is higher than ST-kNN's, while EE recall is about 0.42 percentage points lower; recall is also lower than BVH8's. All 12 scenes are faster in this run. The full report includes every scene, source hashes, and the historical comparisons.
+
 ## NVIDIA CUDA Backend (`cuda/`)
 
 Full feature-parity CUDA C++17 port of both **`st-knn`** and **`bvh8`** (96-byte conservative FP16 `__half2` nodes, warp-level prefix-sum compaction, identical C99 ABI `include/fast_collision.h`, plus zero-copy CUDA stream / CUDA Graph integration via `cuda/include/fast_collision_cuda.h`).
