@@ -23,6 +23,9 @@ final class CollisionPipelines {
         return result
     }
 
+    /// BVH8 specialisation: Top-K per query, and whether the refit writes extrapolated positions.
+    let topK: Int
+    let swept: Bool
     let psoStCflCheck: MTLComputePipelineState
     let psoStCflPrepare: MTLComputePipelineState
     let psoStClear: MTLComputePipelineState
@@ -42,6 +45,8 @@ final class CollisionPipelines {
     let psoGridQueryBoth: MTLComputePipelineState
 
     private init(device: MTLDevice, topK: Int, swept: Bool) throws {
+        self.topK = topK
+        self.swept = swept
         // Load bundled Metal shaders
         guard let stUrl = Bundle.module.url(forResource: "StKnn", withExtension: "metal"),
               let bvhUrl = Bundle.module.url(forResource: "Bvh8", withExtension: "metal"),
