@@ -51,7 +51,7 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 | Reference | `Newton / Warp` (overflow-free `201/351` slots) | **34.832 ms*** | 100.0% | 100.0% | 100.0% | 99.8% | 3923x | REF |
 | Reference | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`, 9 scenes, T4) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
 
-*\*Newton / Warp scored on Suite v3 (PR #68, 18× slower than `st-knn s=2` on the same GPU); default `16/32` slots silently drop 95M VT / 435M EE entries (`12.4%` VT Crit on 32K Fold). Pure stock Warp `st-knn` (`python/fast_collision_warp.py`, PR #56) runs **1.50× faster** than native CUDA `st-knn` on NVIDIA L40 (`0.651 ms` vs `0.979 ms`, `99.92% VT / 99.15% EE` crit).*
+*\*`Newton / Warp` was scored on Suite v3 in PR #68 on a separate GPU (~18× slower than `st-knn s=2` on that same GPU; default `16/32` slots silently drop 95M VT / 435M EE entries, `12.4%` VT Crit on 32K Fold). Pure stock Warp `st-knn` (`python/fast_collision_warp.py`, PR #56) measured **0.651 ms** on NVIDIA L40 (`99.92% VT / 99.15% EE` crit, vs `0.979 ms` for CUDA `st-knn` at PR #56 time, prior to `#20`/`#74`/`#76` and CUDA `meshlet-knn`).*
 
 > **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and **`meshlet-knn`** on Metal & CUDA). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
@@ -148,7 +148,7 @@ det.encode(positions_gpu)
 
 See [usage, implementation, and measured results](docs/warp.md) for graph integration, approximation limits, and benchmark methodology. Reserve the GPU when benchmarking on a shared machine.
 
-On an NVIDIA L40 with CUDA 13.4, the pure Warp implementation totals **0.651 ms** across Suite v3 versus **0.979 ms** for current CUDA ST-kNN (**1.50× faster**) and **1.631 ms** for CUDA BVH8 (**2.50× faster**). Average VT recall is higher than ST-kNN's, while EE recall is about 0.42 percentage points lower; recall is also lower than BVH8's. All 12 scenes are faster in this run. The full report includes every scene, source hashes, and the historical comparisons.
+At PR #56 time on an NVIDIA L40 with CUDA 13.4, the pure Warp implementation totaled **0.651 ms** across Suite v3 versus **0.979 ms** for CUDA ST-kNN (**1.50× faster** than pre-`#20`/`#74`/`#76` CUDA ST-kNN) and **1.631 ms** for CUDA BVH8 (**2.50× faster**). Average VT recall was slightly higher than ST-kNN's at that snapshot, while EE recall was lower (`99.15%` vs current `99.7%` after `#74`/`#76`). The full report in [docs/warp.md](docs/warp.md) includes every scene, source hashes, and the historical comparisons.
 
 ## NVIDIA CUDA Backend (`cuda/`)
 
