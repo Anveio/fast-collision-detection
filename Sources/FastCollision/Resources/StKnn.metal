@@ -809,6 +809,28 @@ kernel void st_prop_ee(
                 }
             }
 
+            // A contact near a tip can put the opposing face centroid on either side of the
+            // owner's midpoint cell. On a fresh hash an otherwise empty long edge can seed its
+            // own list from the neighboring cells, before the first frame is emitted.
+            if (freshProbe && longEdge && bestId[0] == INVALID_ID) {
+                const float3 midpoint = (p0 + p1) * (0.5f * u.invCellSize);
+                int3 home = int3(floor(midpoint));
+                for (uint j = 1u; j < 27u && bestId[0] == INVALID_ID; ++j) {
+                    // Each axis visits offsets 0, +1, -1. Probe zero was the home cell.
+                    int3 digit = int3(j % 3u, (j / 3u) % 3u, j / 9u);
+                    int3 cell = home + select(digit, int3(-1), digit == 2);
+                    uint h = hashCell3(cell, u.hashMask);
+                    uint count = min(faceHashCount[h], HASH_SLOTS_VT);
+                    for (uint s = 0u; s < count; ++s) {
+                        uint base = faceHashSlots[h * 8u + s] * 3u;
+                        for (uint k = 0u; k < 3u; ++k) {
+                            uint fe = faceEdges[base + k];
+                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                        }
+                    }
+                }
+            }
+
             // 3c) NN-Descent / CAGRA reverse-neighbor feedback (evaluated after step 3b so midpoint
             //     bucket seeding still runs when an edge has open slots before reverse hints arrive)
             if (hasRevE) {

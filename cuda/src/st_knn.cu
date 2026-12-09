@@ -769,6 +769,34 @@ __global__ void st_prop_ee_kernel(
                 }
             }
 
+            // A contact near a tip can put the opposing face centroid on either side of the
+            // owner's midpoint cell. On a fresh hash an otherwise empty long edge can seed its
+            // own list from the neighboring cells, before the first frame is emitted.
+            if (freshProbe && longEdge && bestId[0] == INVALID_ID) {
+                const float3 midpoint = f3_mul(f3_add(p0, p1), 0.5f * u.invHashCell);
+                const int mx = static_cast<int>(floorf(midpoint.x));
+                const int my = static_cast<int>(floorf(midpoint.y));
+                const int mz = static_cast<int>(floorf(midpoint.z));
+                for (uint32_t j = 1u; j < 27u && bestId[0] == INVALID_ID; ++j) {
+                    // Each axis visits offsets 0, +1, -1. Probe zero was the home cell.
+                    const int dx = static_cast<int>(j % 3u);
+                    const int dy = static_cast<int>((j / 3u) % 3u);
+                    const int dz = static_cast<int>(j / 9u);
+                    const uint32_t h = hashCell3(mx + (dx == 2 ? -1 : dx), my + (dy == 2 ? -1 : dy),
+                                                 mz + (dz == 2 ? -1 : dz), u.hashMask);
+                    uint32_t count = __ldg(faceHashCount + h);
+                    if (count > HASH_SLOTS_VT) count = HASH_SLOTS_VT;
+                    for (uint32_t s = 0u; s < count; ++s) {
+                        const uint32_t base = __ldg(faceHashSlots + h * 8u + s) * 3u;
+                        #pragma unroll
+                        for (uint32_t k = 0u; k < 3u; ++k) {
+                            const uint32_t fe = __ldg(faceEdges + base + k);
+                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, bestId, bestD2, worstIdx, worstD2);
+                        }
+                    }
+                }
+            }
+
             // 3c) NN-Descent / CAGRA reverse-neighbor feedback (evaluated after step 3b so midpoint
             //     bucket seeding still runs when an edge has open slots before reverse hints arrive)
             if (hasRevE) {
