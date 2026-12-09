@@ -107,6 +107,17 @@ public func fcd_get_pair_capacity(
     outMaxEe?.pointee = UInt32(box.engine.maxEePairs)
 }
 
+@_cdecl("fcd_get_result_capacity")
+public func fcd_get_result_capacity(
+    _ ptr: UnsafeRawPointer?,
+    _ outMaxVt: UnsafeMutablePointer<UInt32>?,
+    _ outMaxEe: UnsafeMutablePointer<UInt32>?
+) {
+    let engine = ptr.map { Unmanaged<FcdBox>.fromOpaque($0).takeUnretainedValue().engine }
+    outMaxVt?.pointee = UInt32(engine?.resultVtCapacity ?? 0)
+    outMaxEe?.pointee = UInt32(engine?.resultEeCapacity ?? 0)
+}
+
 @_cdecl("fcd_edge_count")
 public func fcd_edge_count(_ ptr: UnsafeRawPointer?) -> UInt32 {
     guard let ptr = ptr else { return 0 }
@@ -137,6 +148,25 @@ public func fcd_detect(
     _ outEe1: UnsafeMutablePointer<UInt32>?,
     _ outStatsRaw: UnsafeMutableRawPointer?
 ) -> Int32 {
+    guard let ptr else { return -1 }
+    let engine = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue().engine
+    return fcd_detect_sized(ptr, positions, queryRadius, outVtV, outVtF, outEe0, outEe1,
+                            UInt32(engine.maxVtPairs), UInt32(engine.maxEePairs), outStatsRaw)
+}
+
+@_cdecl("fcd_detect_sized")
+public func fcd_detect_sized(
+    _ ptr: UnsafeMutableRawPointer?,
+    _ positions: UnsafePointer<Float>?,
+    _ queryRadius: Float,
+    _ outVtV: UnsafeMutablePointer<UInt32>?,
+    _ outVtF: UnsafeMutablePointer<UInt32>?,
+    _ outEe0: UnsafeMutablePointer<UInt32>?,
+    _ outEe1: UnsafeMutablePointer<UInt32>?,
+    _ vtCapacity: UInt32,
+    _ eeCapacity: UInt32,
+    _ outStatsRaw: UnsafeMutableRawPointer?
+) -> Int32 {
     guard let ptr = ptr, let positions = positions else { return -1 }
     let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
     let qR = queryRadius > 0 ? queryRadius : box.engine.config.queryRadius
@@ -146,7 +176,9 @@ public func fcd_detect(
         outVtV: outVtV,
         outVtF: outVtF,
         outEe0: outEe0,
-        outEe1: outEe1
+        outEe1: outEe1,
+        vtOutputCapacity: Int(vtCapacity),
+        eeOutputCapacity: Int(eeCapacity)
     )
     if let raw = outStatsRaw {
         raw.storeBytes(of: FcdDetectStatsC(

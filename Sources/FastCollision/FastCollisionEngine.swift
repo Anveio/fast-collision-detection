@@ -135,8 +135,13 @@ public final class FastCollisionEngine {
     public let queue: MTLCommandQueue
     public let mesh: CollisionMesh
     public var config: CollisionConfig
+    /// Output limits for raw pointer copies. Swept GPU calls can use the space in their buffers.
+    /// Explicit configuration limits also apply to Swift-owned CollisionResult arrays.
     public let maxVtPairs: Int
     public let maxEePairs: Int
+    /// Maximum standalone result sizes, including both poses on a swept frame.
+    public let resultVtCapacity: Int
+    public let resultEeCapacity: Int
 
     private let pipelines: CollisionPipelines
     /// BVH8 kernels for a `bvhStride` moved across 1 after init: only the swept refit writes the
@@ -188,6 +193,8 @@ public final class FastCollisionEngine {
     private let bvh8FaceLevelCounts: [UInt32]
     private let bvh8EdgeLevelCounts: [UInt32]
     private let bufBvh8FastFlag: MTLBuffer
+    // One midpoint output range per query, allocated on the first eligible swept step.
+    private lazy var bvh8SweptRanges = Self.makeZeroBuf(device, max(1, mesh.vertexCount + mesh.edgeCount) * 8)
     private lazy var bvh8Buffers = Bvh8Buffers(
         device: device, mesh: mesh,
         faceLevels: Int(bvh8FaceU.numLevels), edgeLevels: Int(bvh8EdgeU.numLevels),
@@ -373,6 +380,11 @@ public final class FastCollisionEngine {
         let pairsPerQuery = config.resolvedBvhTopK
         self.maxVtPairs = config.maxVtPairs > 0 ? config.maxVtPairs : max(64, v * pairsPerQuery)
         self.maxEePairs = config.maxEePairs > 0 ? config.maxEePairs : max(64, e * pairsPerQuery)
+        // A fast swept frame can return two disjoint Top-K lists. The engine owns
+        // these buffers; raw callers continue to copy at most their published limits.
+        let sweptK = config.bvhStride > 1 ? 2 * config.resolvedBvhTopK : 0
+        resultVtCapacity = config.maxVtPairs > 0 ? maxVtPairs : max(maxVtPairs, v * sweptK)
+        resultEeCapacity = config.maxEePairs > 0 ? maxEePairs : max(maxEePairs, e * sweptK)
 
         pipelines = try CollisionPipelines.load(device: device, topK: config.resolvedBvhTopK, swept: config.bvhStride > 1)
 
@@ -486,10 +498,10 @@ public final class FastCollisionEngine {
 
         // Standalone buffers
         bufStandalonePos      = Self.makeBuf(device, mesh.restPositions)
-        bufStandaloneVtV      = Self.makeZeroBuf(device, maxVtPairs * 4)
-        bufStandaloneVtF      = Self.makeZeroBuf(device, maxVtPairs * 4)
-        bufStandaloneEe0      = Self.makeZeroBuf(device, maxEePairs * 4)
-        bufStandaloneEe1      = Self.makeZeroBuf(device, maxEePairs * 4)
+        bufStandaloneVtV      = Self.makeZeroBuf(device, resultVtCapacity * 4)
+        bufStandaloneVtF      = Self.makeZeroBuf(device, resultVtCapacity * 4)
+        bufStandaloneEe0      = Self.makeZeroBuf(device, resultEeCapacity * 4)
+        bufStandaloneEe1      = Self.makeZeroBuf(device, resultEeCapacity * 4)
         bufStandaloneCounters = Self.makeZeroBuf(device, 64)
         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
         if config.backend == .bvh8 { _ = bvh8Buffers }
@@ -538,8 +550,13 @@ public final class FastCollisionEngine {
         let f = mesh.faceCount
         let e = mesh.edgeCount
         let qR = (queryRadius ?? 0) > 0 ? queryRadius! : config.queryRadius
-        let maxVt = UInt32(overrideMaxVt ?? self.maxVtPairs)
-        let maxEe = UInt32(overrideMaxEe ?? self.maxEePairs)
+        let swept = config.backend == .bvh8 && config.bvhStride > 1
+        // A Metal buffer describes its own capacity. Use spare room for the second
+        // pose without increasing writes into a caller's original allocation.
+        let vtCapacity = swept ? min(resultVtCapacity, min(vtPairV.length, vtPairF.length) / 4) : maxVtPairs
+        let eeCapacity = swept ? min(resultEeCapacity, min(eePair0.length, eePair1.length) / 4) : maxEePairs
+        let maxVt = UInt32(overrideMaxVt ?? vtCapacity)
+        let maxEe = UInt32(overrideMaxEe ?? eeCapacity)
 
         if config.backend == .bvh8 {
             let stride = max(1, config.bvhStride)
@@ -618,6 +635,7 @@ public final class FastCollisionEngine {
                 useAAsInput.toggle()
             }
 
+            let sweptRanges = predictScale > 0 ? bvh8SweptRanges : bufBvh8FastFlag
             let qTgSize = 128
             var vtTgCount = UInt32((v + qTgSize - 1) / qTgSize)
             let eeTgCount = (e + qTgSize - 1) / qTgSize
@@ -642,6 +660,8 @@ public final class FastCollisionEngine {
             enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
             var warmStart: UInt32 = 1
             enc.setBytes(&warmStart, length: 4, index: 18)
+            enc.setBuffer(sweptRanges, offset: 0, index: 19)
+            enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 20)
             enc.dispatchThreadgroups(MTLSize(width: Int(vtTgCount) + eeTgCount, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
 
@@ -723,6 +743,8 @@ public final class FastCollisionEngine {
                 enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
                 var noWarmStart: UInt32 = 0
                 enc.setBytes(&noWarmStart, length: 4, index: 18)
+                enc.setBuffer(sweptRanges, offset: 0, index: 19)
+                enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 20)
                 enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
                                          threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
             }
@@ -996,17 +1018,10 @@ public final class FastCollisionEngine {
         return true
     }
 
-    /// Standalone synchronous detect from CPU float pointer (used by C ABI, Python, and benchmarks).
-    public func detectRaw(
-        positionsPtr: UnsafePointer<Float>,
-        queryRadius: Float,
-        outVtV: UnsafeMutablePointer<UInt32>?,
-        outVtF: UnsafeMutablePointer<UInt32>?,
-        outEe0: UnsafeMutablePointer<UInt32>?,
-        outEe1: UnsafeMutablePointer<UInt32>?
-    ) -> (vtCount: Int, eeCount: Int, gpuMs: Double) {
+    private func detectStandalone(positions: UnsafePointer<Float>, queryRadius: Float)
+        -> (vtCount: Int, eeCount: Int, gpuMs: Double) {
         let v = mesh.vertexCount
-        bufStandalonePos.contents().copyMemory(from: positionsPtr, byteCount: v * 12)
+        bufStandalonePos.contents().copyMemory(from: positions, byteCount: v * 12)
 
         let cmd = queue.makeCommandBuffer()!
         let enc = cmd.makeComputeCommandEncoder(dispatchType: .concurrent)!
@@ -1031,10 +1046,26 @@ public final class FastCollisionEngine {
             cmd.waitUntilCompleted()
             gpuMs = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
         }
-        let cnts = bufStandaloneCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
-        let vtCnt = min(Int(cnts[0]), maxVtPairs)
-        let eeCnt = min(Int(cnts[1]), maxEePairs)
+        let counts = bufStandaloneCounters.contents().assumingMemoryBound(to: UInt32.self)
+        let swept = config.backend == .bvh8 && config.bvhStride > 1
+        return (min(Int(counts[0]), swept ? resultVtCapacity : maxVtPairs),
+                min(Int(counts[1]), swept ? resultEeCapacity : maxEePairs), gpuMs)
+    }
 
+    /// Standalone synchronous detect from CPU float pointer (used by C ABI, Python, and benchmarks).
+    public func detectRaw(
+        positionsPtr: UnsafePointer<Float>,
+        queryRadius: Float,
+        outVtV: UnsafeMutablePointer<UInt32>?,
+        outVtF: UnsafeMutablePointer<UInt32>?,
+        outEe0: UnsafeMutablePointer<UInt32>?,
+        outEe1: UnsafeMutablePointer<UInt32>?,
+        vtOutputCapacity: Int? = nil,
+        eeOutputCapacity: Int? = nil
+    ) -> (vtCount: Int, eeCount: Int, gpuMs: Double) {
+        let result = detectStandalone(positions: positionsPtr, queryRadius: queryRadius)
+        let vtCnt = min(result.vtCount, max(0, vtOutputCapacity ?? maxVtPairs))
+        let eeCnt = min(result.eeCount, max(0, eeOutputCapacity ?? maxEePairs))
         if let dstV = outVtV, let dstF = outVtF, vtCnt > 0 {
             dstV.update(from: bufStandaloneVtV.contents().bindMemory(to: UInt32.self, capacity: vtCnt), count: vtCnt)
             dstF.update(from: bufStandaloneVtF.contents().bindMemory(to: UInt32.self, capacity: vtCnt), count: vtCnt)
@@ -1043,16 +1074,16 @@ public final class FastCollisionEngine {
             dst0.update(from: bufStandaloneEe0.contents().bindMemory(to: UInt32.self, capacity: eeCnt), count: eeCnt)
             dst1.update(from: bufStandaloneEe1.contents().bindMemory(to: UInt32.self, capacity: eeCnt), count: eeCnt)
         }
-        return (vtCnt, eeCnt, gpuMs)
+        return (vtCnt, eeCnt, result.gpuMs)
     }
 
+    /// Returns the union of both predicted poses on fast swept frames. Explicit
+    /// maxVtPairs and maxEePairs still bound their respective result arrays.
     public func detect(positions: [Float], queryRadius: Float? = nil) -> CollisionResult {
         let qR = queryRadius ?? config.queryRadius
-        let res = positions.withUnsafeBufferPointer { positions in
-            detectRaw(positionsPtr: positions.baseAddress!, queryRadius: qR,
-                      outVtV: nil, outVtF: nil, outEe0: nil, outEe1: nil)
+        let res = positions.withUnsafeBufferPointer {
+            detectStandalone(positions: $0.baseAddress!, queryRadius: qR)
         }
-
         func copyIDs(_ buffer: MTLBuffer, count: Int) -> [UInt32] {
             let ids = buffer.contents().assumingMemoryBound(to: UInt32.self)
             return Array(UnsafeBufferPointer(start: ids, count: count))

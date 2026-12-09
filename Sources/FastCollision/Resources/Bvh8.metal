@@ -1203,6 +1203,24 @@ inline float bvh8WarmRadiusSq(float worst) {
     return max(as_type<float>(as_type<uint>(worst) + 1u), 0x1p-126f);
 }
 
+#if BVH8_SWEPT
+// Each pose already has unique partners for this owner. The midpoint output
+// survives the refit, so only endpoint partners absent from its span need slots.
+inline uint bvh8RemoveMidpointPartners(thread uint* ids, uint count, device const uint* partners, uint2 span) {
+    if (count == 0u || span.y == 0u) return count;
+    uint previous[BVH8_TOP_K];
+    for (uint i = 0; i < span.y; ++i) previous[i] = partners[span.x + i];
+    uint kept = 0u;
+    for (uint i = 0; i < count; ++i) {
+        uint id = ids[i];
+        bool found = false;
+        for (uint j = 0; j < span.y; ++j) found |= (previous[j] == id);
+        if (!found) ids[kept++] = id;
+    }
+    return kept;
+}
+#endif
+
 template<bool filterWide, bool localEdges = false>
 inline void bvh8QueryBoth(
     constant Bvh8Params& faceU,
@@ -1224,6 +1242,8 @@ inline void bvh8QueryBoth(
     device uint* prevVt,
     device uint* prevEe,
     uint warmStart,
+    device uint2* sweptRanges,
+    device atomic_uint* fastFlag,
     uint tgId,
     uint lid,
     uint tgSize, float3 origin = float3(0.0f)
@@ -1237,6 +1257,10 @@ inline void bvh8QueryBoth(
     uint topCnt = 0u;
     uint worstIdx = 0u;
     int sp = 0;
+#if BVH8_SWEPT
+    bool midpoint = faceU.predictScale > 0.0f && atomic_load_explicit(fastFlag, memory_order_relaxed) != 0u;
+    bool endpoint = faceU.predictScale < 0.0f;
+#endif
 
     if (!localEdges && tgId < vtTgCount) {
         uint tid = tgId * tgSize + lid;
@@ -1382,9 +1406,14 @@ inline void bvh8QueryBoth(
             for (uint i = 0u; i < TOP_K; i++) pv[i] = (i < topCnt) ? topSlot[i] : 0xFFFFFFFFu;
         }
 
+#if BVH8_SWEPT
+        if (active && endpoint) {
+            topCnt = bvh8RemoveMidpointPartners(topId, topCnt, vtPairF, sweptRanges[tid]);
+        }
+#endif
         uint simdTotal = simd_sum(topCnt);
+        uint baseSlot = 0u;
         if (simdTotal > 0u) {
-            uint baseSlot = 0u;
             if (simd_is_first()) {
                 baseSlot = atomic_fetch_add_explicit(&pairCounts[0], simdTotal, memory_order_relaxed);
             }
@@ -1394,6 +1423,12 @@ inline void bvh8QueryBoth(
                 if (s < faceU.maxPairs) { vtPairV[s] = v; vtPairF[s] = topId[i]; }
             }
         }
+#if BVH8_SWEPT
+        if (active && midpoint) {
+            uint begin = min(baseSlot, faceU.maxPairs);
+            sweptRanges[tid] = uint2(begin, min(topCnt, faceU.maxPairs - begin));
+        }
+#endif
     } else {
         uint qIdx = (tgId - vtTgCount) * tgSize + lid;
         bool active = (qIdx < edgeU.primCount);
@@ -1565,9 +1600,14 @@ inline void bvh8QueryBoth(
             for (uint i = 0u; i < TOP_K; i++) pv[i] = (i < topCnt) ? topSlot[i] : 0xFFFFFFFFu;
         }
 
+#if BVH8_SWEPT
+        if (active && endpoint) {
+            topCnt = bvh8RemoveMidpointPartners(topId, topCnt, eePair1, sweptRanges[faceU.vertexCount + qIdx]);
+        }
+#endif
         uint simdTotal = simd_sum(topCnt);
+        uint baseSlot = 0u;
         if (simdTotal > 0u) {
-            uint baseSlot = 0u;
             if (simd_is_first()) {
                 baseSlot = atomic_fetch_add_explicit(&pairCounts[1], simdTotal, memory_order_relaxed);
             }
@@ -1577,6 +1617,12 @@ inline void bvh8QueryBoth(
                 if (s < edgeU.maxPairs) { eePair0[s] = origE; eePair1[s] = topId[i]; }
             }
         }
+#if BVH8_SWEPT
+        if (active && midpoint) {
+            uint begin = min(baseSlot, edgeU.maxPairs);
+            sweptRanges[faceU.vertexCount + qIdx] = uint2(begin, min(topCnt, edgeU.maxPairs - begin));
+        }
+#endif
     }
 }
 
@@ -1601,6 +1647,8 @@ kernel void bvh8_query_both(
     device uint* prevVt [[buffer(16)]],
     device uint* prevEe [[buffer(17)]],
     constant uint& warmStart [[buffer(18)]],
+    device uint2* sweptRanges [[buffer(19)]],
+    device atomic_uint* fastFlag [[buffer(20)]],
     uint tgId [[threadgroup_position_in_grid]],
     uint lid [[thread_index_in_threadgroup]],
     uint tgSize [[threads_per_threadgroup]]
@@ -1624,15 +1672,15 @@ kernel void bvh8_query_both(
         if (any(origin != 0.0f) && simd_all(fits) && simd_any(any(magnitude * 0x1p-10f >= edgeU.queryRadius))) {
             bvh8QueryBoth<true, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
                                      faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1,
-                                     vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, tgId, lid, tgSize, origin);
+                                     vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, origin);
             return;
         }
     }
     if (simd_any(any(magnitude * 0x1p-10f >= faceU.queryRadius))) {
         bvh8QueryBoth<true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                            faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, tgId, lid, tgSize);
+                            faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
     } else {
         bvh8QueryBoth<false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, tgId, lid, tgSize);
+                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
     }
 }
