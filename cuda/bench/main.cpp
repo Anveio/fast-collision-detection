@@ -572,6 +572,7 @@ struct AlgoSpec {
     FcdBackend backend;
     uint32_t hashStride;
     uint32_t bvhStride;
+    uint32_t meshletHighRecall = 0u;
     bool fastBudget = false;
 };
 
@@ -748,15 +749,16 @@ int main(int argc, char** argv) {
 
     const auto scenarios = makeScenarios();
     std::vector<AlgoSpec> algoSpecs = {
-        {"bvh8 (exact, s=1)",  FCD_BACKEND_BVH8,        2u, 1u, false},
-        {"bvh8 (amort, s=2)",  FCD_BACKEND_BVH8,        2u, 2u, false},
-        {"st-knn (hash s=2)",  FCD_BACKEND_ST_KNN,      2u, 1u, false},
-        {"st-knn (fast, s=6)", FCD_BACKEND_ST_KNN,      6u, 1u, true},
-        {"st-knn (hash s=1)",  FCD_BACKEND_ST_KNN,      1u, 1u, false},
-        {"meshlet-knn (s=6)",  FCD_BACKEND_MESHLET_KNN, 1u, 1u, false},
-        {"grid-hash (exact)",  FCD_BACKEND_GRID_HASH,   1u, 1u, false},
+        {"bvh8 (exact, s=1)",       FCD_BACKEND_BVH8,        2u, 1u, 0u, false},
+        {"bvh8 (amort, s=2)",       FCD_BACKEND_BVH8,        2u, 2u, 0u, false},
+        {"st-knn (hash s=2)",       FCD_BACKEND_ST_KNN,      2u, 1u, 0u, false},
+        {"st-knn (fast, s=6)",      FCD_BACKEND_ST_KNN,      6u, 1u, 0u, true},
+        {"st-knn (hash s=1)",       FCD_BACKEND_ST_KNN,      1u, 1u, 0u, false},
+        {"meshlet-knn (s=6)",       FCD_BACKEND_MESHLET_KNN, 1u, 1u, 0u, false},
+        {"meshlet-knn (s=6, high)", FCD_BACKEND_MESHLET_KNN, 1u, 1u, 1u, false},
+        {"grid-hash (exact)",       FCD_BACKEND_GRID_HASH,   1u, 1u, 0u, false},
     };
-    if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u, false}};
+    if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u, 0u, false}};
     std::vector<AlgoScore> totals(algoSpecs.size());
     for (size_t i = 0; i < algoSpecs.size(); ++i) totals[i].label = algoSpecs[i].label;
 
@@ -798,6 +800,7 @@ int main(int argc, char** argv) {
                 fcd_default_config(spec.backend, sc.queryRadius, &cfg);
                 cfg.hash_stride = spec.hashStride;
                 cfg.bvh_stride = spec.bvhStride;
+                cfg.meshlet_high_recall = spec.meshletHighRecall;
                 cfg.max_vt_pairs = maxVt;
                 cfg.max_ee_pairs = maxEe;
                 det = fcd_create(sc.restPos.data(), vCount, sc.faces.data(), fCount, &cfg);
