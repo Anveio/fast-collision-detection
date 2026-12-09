@@ -1195,12 +1195,13 @@ inline uint bvh8CompactHits(thread const Bvh8Node& nd, half3 loH, half3 hiH, hal
           | (uint(d21.w <= r2H) << 7u));
 }
 
-// Temporal Top-K warm start (CUDA parity, PR #28). When all K partners from the previous detection
-// still qualify, the K-th nearest is at most `worst`, so searching below the next float after it
-// loses nothing. Floored at FLT_MIN so a zero distance survives flush-to-zero. worst >= 0, so the
-// next float is one bit pattern up.
-inline float bvh8WarmRadiusSq(float worst) {
-    return max(as_type<float>(as_type<uint>(worst) + 1u), 0x1p-126f);
+// Clear leaf bits for primitives already seeded into topSlot during warm start.
+inline void bvh8ClearWarmSlots(thread uint& mask, uint pBase, thread const uint* topSlot) {
+    #pragma unroll
+    for (uint k = 0u; k < BVH8_TOP_K; k++) {
+        uint diff = topSlot[k] - pBase;
+        mask &= ~((diff < 8u) ? (1u << diff) : 0u);
+    }
 }
 
 template<bool filterWide, bool localEdges = false>
@@ -1252,14 +1253,16 @@ inline void bvh8QueryBoth(
         uint curLvl = faceU.numLevels - 1u;
         uint curIdx = 0u;
         bool hasNode = active;
+        bool hasWarm = false;
+        uint prevCnt = 0u;
+        bool topChanged = false;
 
         if (active && warmStart != 0u) {
-            uint cnt = 0u;
-            float worst = 0.0f;
-            device const uint* pv = prevVt + tid * TOP_K;
+            size_t vtStride = size_t(faceU.vertexCount);
             for (uint i = 0u; i < TOP_K; i++) {
-                uint sl = pv[i];
+                uint sl = prevVt[size_t(i) * vtStride + tid];
                 if (sl == 0xFFFFFFFFu) break;
+                prevCnt++;
                 uint4 fv = faceVertsOrdered[sl];
                 uint a = fv.x, b = fv.y, cc = fv.z;
                 if (v == a || v == b || v == cc) continue;
@@ -1268,13 +1271,26 @@ inline void bvh8QueryBoth(
                 bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
                 float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                 if (isAdj && d2 >= BVH_CREASE_R2) continue;
-                if (d2 < r2) { cnt++; worst = max(worst, d2); }
+                if (d2 < r2) {
+                    topId[topCnt] = fv.w;
+                    topSlot[topCnt] = sl;
+                    topD2[topCnt] = d2;
+                    topCnt++;
+                }
             }
-            // Otherwise keep the full radius (exact fallback).
-            if (cnt == TOP_K) {
-                r2 = bvh8WarmRadiusSq(worst);
-                r2H = half(r2 * 1.005f + 1.0e-6f);
-                if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
+            hasWarm = (topCnt > 0u);
+            if (hasWarm) {
+                for (uint i = topCnt; i < TOP_K; i++) topSlot[i] = 0xFFFFFFFFu;
+            }
+            if (topCnt == TOP_K) {
+                worstIdx = bvh8WorstIdx(topD2);
+                r2 = topD2[worstIdx];
+                if (r2 == 0.0f) {
+                    hasNode = false;
+                } else {
+                    r2H = half(r2 * 1.005f + 1.0e-6f);
+                    if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
+                }
             }
         }
 
@@ -1301,6 +1317,7 @@ inline void bvh8QueryBoth(
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
+                if (hasWarm && mask != 0u) bvh8ClearWarmSlots(mask, pBase, topSlot);
                 if (mask != 0u) {
                     bool adjLoaded = false;
                     uint4 adj0 = uint4(0xFFFFFFFFu), adj1 = uint4(0xFFFFFFFFu);
@@ -1320,6 +1337,7 @@ inline void bvh8QueryBoth(
                         // Keep 1-ring pairs inside the crease radius, as StKnn.metal and the oracle do.
                         if (isAdj && d2 >= BVH_CREASE_R2) continue;
                         if (d2 < r2) {
+                            topChanged = true;
                             if (topCnt < TOP_K) {
                                 topId[topCnt] = fv.w;
                                 topSlot[topCnt] = pBase + c;
@@ -1377,9 +1395,10 @@ inline void bvh8QueryBoth(
             }
         }
 
-        if (active && warmStart != 0u) {
-            device uint* pv = prevVt + tid * TOP_K;
-            for (uint i = 0u; i < TOP_K; i++) pv[i] = (i < topCnt) ? topSlot[i] : 0xFFFFFFFFu;
+        if (active && warmStart != 0u && (topChanged || topCnt != prevCnt)) {
+            size_t vtStride = size_t(faceU.vertexCount);
+            for (uint i = 0u; i < topCnt; i++) prevVt[size_t(i) * vtStride + tid] = topSlot[i];
+            if (topCnt < TOP_K) prevVt[size_t(topCnt) * vtStride + tid] = 0xFFFFFFFFu;
         }
 
         uint simdTotal = simd_sum(topCnt);
@@ -1421,13 +1440,16 @@ inline void bvh8QueryBoth(
         uint4 adj00 = vertAdj8[u0 * 2u], adj01 = vertAdj8[u0 * 2u + 1u];
         uint4 adj10 = vertAdj8[u1 * 2u], adj11 = vertAdj8[u1 * 2u + 1u];
 
+        bool hasWarm = false;
+        uint prevCnt = 0u;
+        bool topChanged = false;
+
         if (active && warmStart != 0u) {
-            uint cnt = 0u;
-            float worst = 0.0f;
-            device const uint* pv = prevEe + qIdx * TOP_K;
+            size_t eeStride = size_t(edgeU.primCount);
             for (uint i = 0u; i < TOP_K; i++) {
-                uint sl = pv[i];
+                uint sl = prevEe[size_t(i) * eeStride + qIdx];
                 if (sl == 0xFFFFFFFFu) break;
+                prevCnt++;
                 uint4 ov = edgeVertsOrdered[sl];
                 if (ov.z <= origE) continue;
                 uint v0 = ov.x, v1 = ov.y;
@@ -1438,12 +1460,26 @@ inline void bvh8QueryBoth(
                     bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
                     if (any(nearV0 | nearV1)) continue;
                 }
-                if (d2 < r2) { cnt++; worst = max(worst, d2); }
+                if (d2 < r2) {
+                    topId[topCnt] = ov.z;
+                    topSlot[topCnt] = sl;
+                    topD2[topCnt] = d2;
+                    topCnt++;
+                }
             }
-            if (cnt == TOP_K) {
-                r2 = bvh8WarmRadiusSq(worst);
-                r2H = half(r2 * 1.005f + 1.0e-6f);
-                if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
+            hasWarm = (topCnt > 0u);
+            if (hasWarm) {
+                for (uint i = topCnt; i < TOP_K; i++) topSlot[i] = 0xFFFFFFFFu;
+            }
+            if (topCnt == TOP_K) {
+                worstIdx = bvh8WorstIdx(topD2);
+                r2 = topD2[worstIdx];
+                if (r2 == 0.0f) {
+                    hasNode = false;
+                } else {
+                    r2H = half(r2 * 1.005f + 1.0e-6f);
+                    if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
+                }
             }
         }
 
@@ -1469,6 +1505,7 @@ inline void bvh8QueryBoth(
                 uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), loIDs > origE)
                            | select(uint4(0), uint4(16, 32, 64, 128), hiIDs > origE);
                 mask &= bits.x | bits.y | bits.z | bits.w;
+                if (hasWarm && mask != 0u) bvh8ClearWarmSlots(mask, pBase, topSlot);
                 if (mask != 0u) {
                     while (mask != 0u) {
                         uint c = ctz(mask);
@@ -1483,6 +1520,7 @@ inline void bvh8QueryBoth(
                                 bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
                                 if (any(nearV0 | nearV1)) continue;
                             }
+                            topChanged = true;
                             if (topCnt < TOP_K) {
                                 topId[topCnt] = ov.z;
                                 topSlot[topCnt] = pBase + c;
@@ -1560,9 +1598,10 @@ inline void bvh8QueryBoth(
             }
         }
 
-        if (active && warmStart != 0u) {
-            device uint* pv = prevEe + qIdx * TOP_K;
-            for (uint i = 0u; i < TOP_K; i++) pv[i] = (i < topCnt) ? topSlot[i] : 0xFFFFFFFFu;
+        if (active && warmStart != 0u && (topChanged || topCnt != prevCnt)) {
+            size_t eeStride = size_t(edgeU.primCount);
+            for (uint i = 0u; i < topCnt; i++) prevEe[size_t(i) * eeStride + qIdx] = topSlot[i];
+            if (topCnt < TOP_K) prevEe[size_t(topCnt) * eeStride + qIdx] = 0xFFFFFFFFu;
         }
 
         uint simdTotal = simd_sum(topCnt);
