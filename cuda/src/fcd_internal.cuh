@@ -21,10 +21,19 @@ struct StCudaParams {
     uint32_t hashBuckets;
     uint32_t hashMask;
     uint32_t detectCount;
+    uint32_t edgeProbePhase;
     float queryRadius;
     float invHashCell;      // 1.0f / max(queryRadius * 0.75f + avgEdgeLen * 0.65f, avgEdgeLen)
     uint32_t doHash;        // 0 = off-hash (check doHashFlag), 1 = hash (stride=1), 2 = hash + save prevPos (stride>1)
 };
+
+// Per-step packed geometry (mirrors StFaceGeo / StEdgeGeo in StKnn.metal). st_pack_insert_hash_kernel
+// rewrites both arrays on every detect step, so a candidate evaluation is one contiguous fetch
+// (three or two 16-byte rows) instead of an index load followed by scattered position gathers.
+// Each row's w lane carries a vertex id, bit-cast and never used as a number.
+struct alignas(16) StFaceGeo { float4 a, b, c; };   // corner xyz | corner vertex id
+struct alignas(16) StEdgeGeo { float4 p0, p1; };    // endpoint xyz | endpoint vertex id
+static_assert(sizeof(StFaceGeo) == 48 && sizeof(StEdgeGeo) == 32, "ST-kNN geometry record layout");
 
 struct alignas(16) BvhBounds {
     float loX, loY, loZ, _pad0;
@@ -134,12 +143,15 @@ cudaError_t launchStKnn(
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint32_t* d_vertGraph8,
+    const uint4* d_vertAdj8,
     const uint32_t* d_faceAdj4,
     const uint32_t* d_faceEdges,
     const uint32_t* d_edgeAdj8,
     const uint32_t* d_vertFace2,
     uint32_t* d_faceHashCount,
     uint32_t* d_faceHashSlots,
+    StFaceGeo* d_stFaceGeo,
+    StEdgeGeo* d_stEdgeGeo,
     const uint32_t* d_vtCandIn,
     uint32_t* d_vtCandOut,
     const uint32_t* d_eeCandIn,

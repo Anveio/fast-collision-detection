@@ -19,8 +19,8 @@ typedef enum FcdBackend {
 typedef struct FcdConfig {
     FcdBackend backend;
     float query_radius;
-    uint32_t max_vt_pairs;   // 0 = auto (vertex_count * 4)
-    uint32_t max_ee_pairs;   // 0 = auto (edge_count * 4)
+    uint32_t max_vt_pairs;   // 0 = auto (vertex_count * K); query the result with fcd_get_pair_capacity
+    uint32_t max_ee_pairs;   // 0 = auto (edge_count * K); K = 4, or min(16, 4 * bvh_stride) when bvh_stride > 1 (grid-hash stops at this cap)
     uint32_t hash_stride;    // ST-kNN: rebuild hash every N steps (default 2; 1 = every step; 0 = hash-free)
     uint32_t bvh_stride;     // BVH8: refit+query every N steps (default 1 = exact every step; 2 = amortized, keeps 4*N nearest per query)
 } FcdConfig;
@@ -54,6 +54,12 @@ void fcd_set_backend(FcdDetector* det, FcdBackend backend);
 // Reset temporal candidate caches (call on simulation reset / teleport).
 void fcd_reset(FcdDetector* det);
 
+// Pair capacity: the most VT / EE pairs fcd_detect will write (and the length
+// the output arrays must have). Fixed at fcd_create and the same for every
+// backend, so fcd_set_backend is safe. Size output arrays from this rather
+// than recomputing the auto formula above.
+void fcd_get_pair_capacity(const FcdDetector* det, uint32_t* out_max_vt, uint32_t* out_max_ee);
+
 // Query mesh edge count and edge vertex index array (uint32_t[edge_count * 2]).
 uint32_t fcd_edge_count(const FcdDetector* det);
 void fcd_get_edges(const FcdDetector* det, uint32_t* out_edges);
@@ -61,8 +67,8 @@ void fcd_get_edges(const FcdDetector* det, uint32_t* out_edges);
 // Run broad-phase + exact distance-filtered self-collision detection for the current frame.
 // positions:    float[vertex_count * 3]
 // query_radius: > 0 overrides config.query_radius for this step
-// out_vt_v/f:   optional output arrays of length >= max_vt_pairs (may be NULL to query counts/timing only)
-// out_ee_0/1:   optional output arrays of length >= max_ee_pairs
+// out_vt_v/f:   optional output arrays of length >= max_vt from fcd_get_pair_capacity (may be NULL to query counts/timing only)
+// out_ee_0/1:   optional output arrays of length >= max_ee from fcd_get_pair_capacity
 // Returns 0 on success.
 int32_t fcd_detect(
     FcdDetector* det,

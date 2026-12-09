@@ -89,6 +89,22 @@ public func fcd_reset(_ ptr: UnsafeMutableRawPointer?) {
     box.engine.reset()
 }
 
+@_cdecl("fcd_get_pair_capacity")
+public func fcd_get_pair_capacity(
+    _ ptr: UnsafeRawPointer?,
+    _ outMaxVt: UnsafeMutablePointer<UInt32>?,
+    _ outMaxEe: UnsafeMutablePointer<UInt32>?
+) {
+    guard let ptr = ptr else {
+        outMaxVt?.pointee = 0
+        outMaxEe?.pointee = 0
+        return
+    }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    outMaxVt?.pointee = UInt32(box.engine.maxVtPairs)
+    outMaxEe?.pointee = UInt32(box.engine.maxEePairs)
+}
+
 @_cdecl("fcd_edge_count")
 public func fcd_edge_count(_ ptr: UnsafeRawPointer?) -> UInt32 {
     guard let ptr = ptr else { return 0 }

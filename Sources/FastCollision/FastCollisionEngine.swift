@@ -75,6 +75,7 @@ private struct StKnnParams {
     var enablePatchCull: UInt32 = 0
     var invCellSizeE: Float = 1.0 / 0.02
     var doHash: UInt32 = 1
+    var edgeProbePhase: UInt32 = 0
 }
 
 private struct Bvh8Params {
@@ -120,9 +121,9 @@ private struct Bvh8CflIndirectParams {
 
 private struct StCflIndirectParams {
     var clearTg: UInt32 = 0
-    var insertTg: UInt32 = 0
-    var pad0: UInt32 = 0
+    var forgetBuild: UInt32 = 0
     var pad1: UInt32 = 0
+    var pad2: UInt32 = 0
 }
 
 /// Pluggable GPU self-collision detection engine supporting `st-knn`, `bvh8`, and `grid-hash`.
@@ -136,26 +137,7 @@ public final class FastCollisionEngine {
     public let maxVtPairs: Int
     public let maxEePairs: Int
 
-    // Pipelines
-    private let psoStCflCheck: MTLComputePipelineState
-    private let psoStCflPrepare: MTLComputePipelineState
-    private let psoStClear: MTLComputePipelineState
-    private let psoStInsert: MTLComputePipelineState
-    private let psoStVt: MTLComputePipelineState
-    private let psoStEe: MTLComputePipelineState
-
-    private let psoBvh8RefitBothBottom: MTLComputePipelineState
-    private let psoBvh8RefitBothUpper: MTLComputePipelineState
-    private let psoBvh8QueryBoth: MTLComputePipelineState
-    private let psoBvh8PrepareCflIndirect: MTLComputePipelineState
-
-    private let psoGridClear: MTLComputePipelineState
-    private let psoGridCountPrims: MTLComputePipelineState
-    private let psoGridScanBlocks: MTLComputePipelineState
-    private let psoGridScanBlockSums: MTLComputePipelineState
-    private let psoGridAddInitCursor: MTLComputePipelineState
-    private let psoGridScatterPrims: MTLComputePipelineState
-    private let psoGridQueryBoth: MTLComputePipelineState
+    private let pipelines: CollisionPipelines
 
     // Static topology buffers
     private let bufFaces: MTLBuffer
@@ -171,6 +153,16 @@ public final class FastCollisionEngine {
     private let hashBuckets: UInt32
     private let bufFaceHashCount: MTLBuffer
     private let bufFaceHashSlots: MTLBuffer
+    /// Per-step packed geometry: 48 bytes per face, 32 per edge (StFaceGeo / StEdgeGeo in StKnn.metal).
+    /// Only the GPU touches it and every ST-kNN step rewrites all of it, so the storage is private,
+    /// left uninitialised, and allocated when ST-kNN first runs.
+    private lazy var stGeoBuffers: (face: MTLBuffer, edge: MTLBuffer) = (
+        device.makeBuffer(length: max(1, mesh.faceCount) * 48, options: .storageModePrivate)!,
+        device.makeBuffer(length: max(1, mesh.edgeCount) * 32, options: .storageModePrivate)!
+    )
+    /// `bufStDoHashFlag` may still hold a CFL-triggered refresh, or the record of a hash build,
+    /// from an earlier step.
+    private var stHashStateMayBeSet = false
     private let bufVtCandA: MTLBuffer
     private let bufVtCandB: MTLBuffer
     private let bufEeCandA: MTLBuffer
@@ -190,20 +182,12 @@ public final class FastCollisionEngine {
     private var bvh8EdgeU = Bvh8Params()
     private let bvh8FaceLevelCounts: [UInt32]
     private let bvh8EdgeLevelCounts: [UInt32]
-    private let bufBvh8FaceVerts: MTLBuffer
-    private let bufBvh8EdgeVerts: MTLBuffer
-    private let bufBvh8VertOrder: MTLBuffer
-    private let bufBvh8FaceNodes: MTLBuffer
-    private let bufBvh8EdgeNodes: MTLBuffer
-    private let bufBvh8Pos4A: MTLBuffer
-    private let bufBvh8Pos4B: MTLBuffer
-    private let bufBvh8PredPos4: MTLBuffer
     private let bufBvh8FastFlag: MTLBuffer
-    private let bufBvh8IndirectArgs: MTLBuffer
-    private let bufBvh8FaceScratchA: MTLBuffer
-    private let bufBvh8FaceScratchB: MTLBuffer
-    private let bufBvh8EdgeScratchA: MTLBuffer
-    private let bufBvh8EdgeScratchB: MTLBuffer
+    private lazy var bvh8Buffers = Bvh8Buffers(
+        device: device, mesh: mesh,
+        faceLevels: Int(bvh8FaceU.numLevels), edgeLevels: Int(bvh8EdgeU.numLevels),
+        faceCounts: bvh8FaceLevelCounts, edgeCounts: bvh8EdgeLevelCounts, topK: config.resolvedBvhTopK
+    )
 
     // GridHash state buffers
     private let gridBuckets: UInt32
@@ -232,6 +216,124 @@ public final class FastCollisionEngine {
     public private(set) var stepCounter: UInt32 = 0
     private var bvhDetectCount: UInt32 = 0
 
+    private struct Bvh8Buffers {
+        let faceVerts: MTLBuffer
+        let edgeVerts: MTLBuffer
+        let edgeChildMaxIDs: MTLBuffer
+        let vertOrder: MTLBuffer
+        let faceNodes: MTLBuffer
+        let edgeNodes: MTLBuffer
+        let pos4A: MTLBuffer
+        let pos4B: MTLBuffer
+        let predPos4: MTLBuffer
+        let indirectArgs: MTLBuffer
+        let faceScratchA: MTLBuffer
+        let faceScratchB: MTLBuffer
+        let edgeScratchA: MTLBuffer
+        let edgeScratchB: MTLBuffer
+        // Previous detection's Top-K ordered slots per VT / EE query (warm start), 0xFFFFFFFF = none.
+        let prevVt: MTLBuffer
+        let prevEe: MTLBuffer
+
+        func resetWarmStart() {
+            memset(prevVt.contents(), 0xFF, prevVt.length)
+            memset(prevEe.contents(), 0xFF, prevEe.length)
+        }
+
+        init(device: MTLDevice, mesh: CollisionMesh, faceLevels: Int, edgeLevels: Int,
+             faceCounts: [UInt32], edgeCounts: [UInt32], topK: Int) {
+            let v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount
+            prevVt = FastCollisionEngine.makeZeroBuf(device, max(1, v * topK) * 4)
+            prevEe = FastCollisionEngine.makeZeroBuf(device, max(1, e * topK) * 4)
+            memset(prevVt.contents(), 0xFF, prevVt.length)
+            memset(prevEe.contents(), 0xFF, prevEe.length)
+            var vertCentroids = [SIMD3<Float>](repeating: .zero, count: v)
+            for i in 0..<v {
+                vertCentroids[i] = SIMD3<Float>(mesh.restPositions[i*3], mesh.restPositions[i*3+1], mesh.restPositions[i*3+2])
+            }
+            var faceCentroids = [SIMD3<Float>](repeating: .zero, count: f)
+            var faceComps = [UInt32](repeating: 0, count: f)
+            for i in 0..<f {
+                let a = Int(mesh.faces[i*3]), b = Int(mesh.faces[i*3+1]), c = Int(mesh.faces[i*3+2])
+                faceCentroids[i] = (vertCentroids[a] + vertCentroids[b] + vertCentroids[c]) * (1.0 / 3.0)
+                faceComps[i] = mesh.compIds[a]
+            }
+            var edgeCentroids = [SIMD3<Float>](repeating: .zero, count: e)
+            var edgeComps = [UInt32](repeating: 0, count: e)
+            for i in 0..<e {
+                let a = Int(mesh.edges[i*2]), b = Int(mesh.edges[i*2+1])
+                edgeCentroids[i] = (vertCentroids[a] + vertCentroids[b]) * 0.5
+                edgeComps[i] = mesh.compIds[a]
+            }
+
+            let faceOrder = CollisionMesh.buildBvh8Order(centroids: faceCentroids, compIds: faceComps, numLevels: faceLevels)
+            var faceVerts = [SIMD4<UInt32>](repeating: .zero, count: f)
+            for k in 0..<f {
+                let fid = Int(faceOrder[k])
+                faceVerts[k] = SIMD4<UInt32>(mesh.faces[fid*3], mesh.faces[fid*3+1], mesh.faces[fid*3+2], UInt32(fid))
+            }
+            let edgeOrder = CollisionMesh.buildBvh8Order(centroids: edgeCentroids, compIds: edgeComps, numLevels: edgeLevels)
+            // The edge records are followed by two uint4s per leaf, containing its
+            // eight original IDs. Zero padding can never own a pair.
+            let idVectors = 2 * Int(edgeCounts[0])
+            var edgeVerts = [SIMD4<UInt32>](repeating: .zero, count: e + idVectors)
+            var slotForEdge = [Int](repeating: 0, count: e)
+            for k in 0..<e {
+                let eid = Int(edgeOrder[k])
+                slotForEdge[eid] = k
+                edgeVerts[e + k / 4][k % 4] = UInt32(eid)
+                edgeVerts[k] = SIMD4<UInt32>(mesh.edges[eid*2], mesh.edges[eid*2+1], UInt32(eid), 0)
+            }
+            // The fourth lane stores the earliest BVH slot with a higher mesh edge ID.
+            // Every slot before it can be skipped during this edge's canonical Top-K query.
+            var firstCandidate = UInt32(e)
+            for slot in slotForEdge.reversed() {
+                edgeVerts[slot].w = firstCandidate
+                firstCandidate = min(firstCandidate, UInt32(slot))
+            }
+            let vOrderLevels = max(1, Int(ceil(log(Double(max(1, (v + 7) / 8))) / log(8.0))) + 1)
+            let vertOrder = CollisionMesh.buildBvh8Order(centroids: vertCentroids, compIds: mesh.compIds, numLevels: vOrderLevels)
+
+            self.faceVerts    = FastCollisionEngine.makeBuf(device, faceVerts)
+            self.edgeVerts    = FastCollisionEngine.makeBuf(device, edgeVerts)
+            // Each internal node has eight children. A child's maximum original
+            // edge ID tells the query whether it can own a pair in that subtree.
+            var children = edgeOrder
+            var childMaxIDs = [UInt32]()
+            childMaxIDs.reserveCapacity(8 * Int(edgeCounts.dropFirst().reduce(0, +)))
+            for level in 1..<edgeLevels {
+                var maxima = [UInt32](repeating: 0, count: Int(edgeCounts[level - 1]))
+                for (slot, edgeID) in children.enumerated() {
+                    maxima[slot / 8] = max(maxima[slot / 8], edgeID)
+                }
+                childMaxIDs.append(contentsOf: maxima)
+                childMaxIDs.append(contentsOf: repeatElement(0, count: 8 * Int(edgeCounts[level]) - maxima.count))
+                children = maxima
+            }
+            edgeChildMaxIDs = FastCollisionEngine.makeBuf(device, childMaxIDs)
+            self.vertOrder    = FastCollisionEngine.makeBuf(device, vertOrder)
+            // Each node stores 96 bytes of FP16 child bounds. Internal nodes also have
+            // 192 bytes of FP32 child bounds in a contiguous array after the compact tree.
+            func nodeBuffer(_ total: Int, leafCount: UInt32, storeRelativeBounds: Bool = false) -> MTLBuffer {
+                let compactBytes = total * 96
+                let wideBytes = (total - Int(leafCount)) * 192
+                // Edge queries can select the relative compact tree after the 16-byte frame origin.
+                let relativeBytes = storeRelativeBounds ? 16 + compactBytes : 0
+                return FastCollisionEngine.makeZeroBuf(device, compactBytes + wideBytes + relativeBytes)
+            }
+            faceNodes    = nodeBuffer(Int(faceCounts.reduce(0, +)), leafCount: faceCounts[0])
+            edgeNodes    = nodeBuffer(Int(edgeCounts.reduce(0, +)), leafCount: edgeCounts[0], storeRelativeBounds: true)
+            pos4A        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
+            pos4B        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
+            predPos4     = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
+            indirectArgs = FastCollisionEngine.makeZeroBuf(device, 64)
+            faceScratchA = FastCollisionEngine.makeZeroBuf(device, max(1, (f + 511) / 512) * 32)
+            faceScratchB = FastCollisionEngine.makeZeroBuf(device, max(1, ((f + 511) / 512 + 255) / 256) * 32)
+            edgeScratchA = FastCollisionEngine.makeZeroBuf(device, max(1, (e + 511) / 512) * 32)
+            edgeScratchB = FastCollisionEngine.makeZeroBuf(device, max(1, ((e + 511) / 512 + 255) / 256) * 32)
+        }
+    }
+
     private static func makeBuf<T>(_ device: MTLDevice, _ arr: [T]) -> MTLBuffer {
         let len = max(16, arr.count * MemoryLayout<T>.stride)
         let buf = device.makeBuffer(length: len, options: .storageModeShared)!
@@ -259,53 +361,14 @@ public final class FastCollisionEngine {
         let v = mesh.vertexCount
         let f = mesh.faceCount
         let e = mesh.edgeCount
-        // Each VT/EE query emits up to K pairs; size the default buffers so none overflow.
-        let pairsPerQuery = config.backend == .bvh8 ? config.resolvedBvhTopK : 4
+        // Each VT/EE query emits up to K pairs (st-knn: 4, bvh8: resolvedBvhTopK >= 4; grid-hash is exact and stops at the cap).
+        // Size for the larger regardless of the starting backend so a later backend
+        // switch can't overflow; callers read the result via maxVtPairs / maxEePairs.
+        let pairsPerQuery = config.resolvedBvhTopK
         self.maxVtPairs = config.maxVtPairs > 0 ? config.maxVtPairs : max(64, v * pairsPerQuery)
         self.maxEePairs = config.maxEePairs > 0 ? config.maxEePairs : max(64, e * pairsPerQuery)
 
-        // Load bundled Metal shaders
-        guard let stUrl = Bundle.module.url(forResource: "StKnn", withExtension: "metal"),
-              let bvhUrl = Bundle.module.url(forResource: "Bvh8", withExtension: "metal"),
-              let gridUrl = Bundle.module.url(forResource: "GridHash", withExtension: "metal") else {
-            throw NSError(domain: "FastCollision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing bundled Metal shaders"])
-        }
-        let stSrc = try String(contentsOf: stUrl, encoding: .utf8)
-        let bvhSrc = try String(contentsOf: bvhUrl, encoding: .utf8)
-        let gridSrc = try String(contentsOf: gridUrl, encoding: .utf8)
-
-        let opts = MTLCompileOptions()
-        opts.languageVersion = .version3_0
-        if #available(macOS 15.0, *) { opts.mathMode = .fast } else { opts.fastMathEnabled = true }
-
-        let stLib = try device.makeLibrary(source: stSrc, options: opts)
-        let bvhOpts = opts.copy() as! MTLCompileOptions
-        bvhOpts.preprocessorMacros = [
-            "BVH8_TOP_K": NSNumber(value: config.resolvedBvhTopK),
-            "BVH8_SWEPT": NSNumber(value: config.bvhStride > 1 ? 1 : 0)
-        ]
-        let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
-        let gridLib = try device.makeLibrary(source: gridSrc, options: opts)
-
-        psoStCflCheck   = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_cfl_check")!)
-        psoStCflPrepare = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_cfl_prepare")!)
-        psoStClear      = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_clear_hash")!)
-        psoStInsert     = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_insert_hash")!)
-        psoStVt         = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_prop_vt")!)
-        psoStEe         = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_prop_ee")!)
-
-        psoBvh8RefitBothBottom   = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_bottom")!)
-        psoBvh8RefitBothUpper    = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_upper")!)
-        psoBvh8QueryBoth         = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_query_both")!)
-        psoBvh8PrepareCflIndirect = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_prepare_cfl_indirect")!)
-
-        psoGridClear         = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_clear")!)
-        psoGridCountPrims    = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_count_prims")!)
-        psoGridScanBlocks    = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_scan_blocks")!)
-        psoGridScanBlockSums = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_scan_block_sums")!)
-        psoGridAddInitCursor = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_add_and_init_cursor")!)
-        psoGridScatterPrims  = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_scatter_prims")!)
-        psoGridQueryBoth     = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_query_both")!)
+        pipelines = try CollisionPipelines.load(device: device, topK: config.resolvedBvhTopK, swept: config.bvhStride > 1)
 
         // Static mesh buffers
         bufFaces      = Self.makeBuf(device, mesh.faces)
@@ -334,6 +397,7 @@ public final class FastCollisionEngine {
         bufEeRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
         bufStPrevPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
         bufStCflFlag      = Self.makeZeroBuf(device, 16)
+        // [0] CFL refresh flag, [1] step of the last hash build, [2] that build's 1/cell (bits).
         bufStDoHashFlag   = Self.makeZeroBuf(device, 16)
         bufStIndirectArgs = Self.makeZeroBuf(device, 32)
 
@@ -350,7 +414,7 @@ public final class FastCollisionEngine {
         stU.invCellSizeE = 1.0 / max(config.queryRadius * 2.0, mesh.avgEdgeLen * 2.0)
 
         // BVH8 layout + component-aware spatial-median ordering
-        func buildBvh8Layout(_ count: Int, vertexCount: Int, maxPairs: Int) -> (Bvh8Params, [UInt32], Int) {
+        func buildBvh8Layout(_ count: Int, vertexCount: Int, maxPairs: Int) -> (Bvh8Params, [UInt32]) {
             var offsets = [UInt32](repeating: 0, count: 8)
             var counts  = [UInt32](repeating: 0, count: 8)
             var total: UInt32 = 0
@@ -373,78 +437,17 @@ public final class FastCollisionEngine {
             p.queryRadiusSq = config.queryRadius * config.queryRadius
             p.levelOffset = (offsets[0], offsets[1], offsets[2], offsets[3], offsets[4], offsets[5], offsets[6], offsets[7])
             p.levelCount  = (counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7])
-            return (p, counts, Int(total))
+            return (p, counts)
         }
 
-        let (fBvh8, fCounts, fTotal) = buildBvh8Layout(f, vertexCount: v, maxPairs: maxVtPairs)
-        let (eBvh8, eCounts, eTotal) = buildBvh8Layout(e, vertexCount: v, maxPairs: maxEePairs)
+        let (fBvh8, fCounts) = buildBvh8Layout(f, vertexCount: v, maxPairs: maxVtPairs)
+        let (eBvh8, eCounts) = buildBvh8Layout(e, vertexCount: v, maxPairs: maxEePairs)
         self.bvh8FaceU = fBvh8
         self.bvh8EdgeU = eBvh8
         self.bvh8FaceLevelCounts = fCounts
         self.bvh8EdgeLevelCounts = eCounts
 
-        var vertCentroids = [SIMD3<Float>](repeating: .zero, count: v)
-        for i in 0..<v {
-            vertCentroids[i] = SIMD3<Float>(mesh.restPositions[i*3], mesh.restPositions[i*3+1], mesh.restPositions[i*3+2])
-        }
-        var faceCentroids = [SIMD3<Float>](repeating: .zero, count: f)
-        var faceComps = [UInt32](repeating: 0, count: f)
-        for i in 0..<f {
-            let a = Int(mesh.faces[i*3]), b = Int(mesh.faces[i*3+1]), c = Int(mesh.faces[i*3+2])
-            faceCentroids[i] = (vertCentroids[a] + vertCentroids[b] + vertCentroids[c]) * (1.0 / 3.0)
-            faceComps[i] = mesh.compIds[a]
-        }
-        var edgeCentroids = [SIMD3<Float>](repeating: .zero, count: e)
-        var edgeComps = [UInt32](repeating: 0, count: e)
-        for i in 0..<e {
-            let a = Int(mesh.edges[i*2]), b = Int(mesh.edges[i*2+1])
-            edgeCentroids[i] = (vertCentroids[a] + vertCentroids[b]) * 0.5
-            edgeComps[i] = mesh.compIds[a]
-        }
-
-        let faceOrder = CollisionMesh.buildBvh8Order(centroids: faceCentroids, compIds: faceComps, numLevels: Int(fBvh8.numLevels))
-        var faceVerts = [SIMD4<UInt32>](repeating: .zero, count: f)
-        for k in 0..<f {
-            let fid = Int(faceOrder[k])
-            faceVerts[k] = SIMD4<UInt32>(mesh.faces[fid*3], mesh.faces[fid*3+1], mesh.faces[fid*3+2], UInt32(fid))
-        }
-        let edgeOrder = CollisionMesh.buildBvh8Order(centroids: edgeCentroids, compIds: edgeComps, numLevels: Int(eBvh8.numLevels))
-        var edgeVerts = [SIMD4<UInt32>](repeating: .zero, count: e)
-        var slotForEdge = [Int](repeating: 0, count: e)
-        for k in 0..<e {
-            let eid = Int(edgeOrder[k])
-            slotForEdge[eid] = k
-            edgeVerts[k] = SIMD4<UInt32>(mesh.edges[eid*2], mesh.edges[eid*2+1], UInt32(eid), 0)
-        }
-        // The fourth lane stores the earliest BVH slot with a higher mesh edge ID.
-        // Every slot before it can be skipped during this edge's canonical Top-K query.
-        var firstCandidate = UInt32(e)
-        for slot in slotForEdge.reversed() {
-            edgeVerts[slot].w = firstCandidate
-            firstCandidate = min(firstCandidate, UInt32(slot))
-        }
-        let vOrderLevels = max(1, Int(ceil(log(Double(max(1, (v + 7) / 8))) / log(8.0))) + 1)
-        let vertOrder = CollisionMesh.buildBvh8Order(centroids: vertCentroids, compIds: mesh.compIds, numLevels: vOrderLevels)
-
-        bufBvh8FaceVerts    = Self.makeBuf(device, faceVerts)
-        bufBvh8EdgeVerts    = Self.makeBuf(device, edgeVerts)
-        bufBvh8VertOrder    = Self.makeBuf(device, vertOrder)
-        // Each node stores 96 bytes of FP16 child bounds. Internal nodes also have
-        // 192 bytes of FP32 child bounds in a contiguous array after the compact tree.
-        func nodeBuffer(_ total: Int, leafCount: UInt32) -> MTLBuffer {
-            Self.makeZeroBuf(device, total * 96 + (total - Int(leafCount)) * 192)
-        }
-        bufBvh8FaceNodes    = nodeBuffer(fTotal, leafCount: fCounts[0])
-        bufBvh8EdgeNodes    = nodeBuffer(eTotal, leafCount: eCounts[0])
-        bufBvh8Pos4A        = Self.makeZeroBuf(device, max(1, v) * 16)
-        bufBvh8Pos4B        = Self.makeZeroBuf(device, max(1, v) * 16)
-        bufBvh8PredPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
-        bufBvh8FastFlag     = Self.makeZeroBuf(device, 16)
-        bufBvh8IndirectArgs = Self.makeZeroBuf(device, 64)
-        bufBvh8FaceScratchA = Self.makeZeroBuf(device, max(1, (f + 511) / 512) * 32)
-        bufBvh8FaceScratchB = Self.makeZeroBuf(device, max(1, ((f + 511) / 512 + 255) / 256) * 32)
-        bufBvh8EdgeScratchA = Self.makeZeroBuf(device, max(1, (e + 511) / 512) * 32)
-        bufBvh8EdgeScratchB = Self.makeZeroBuf(device, max(1, ((e + 511) / 512 + 255) / 256) * 32)
+        bufBvh8FastFlag = Self.makeZeroBuf(device, 16)
 
         // GridHash buffers (exact counting-sort spatial hash)
         let gridHB: UInt32 = (max(f, e) <= 16384) ? 16384 : 65536
@@ -482,6 +485,9 @@ public final class FastCollisionEngine {
         bufStandaloneEe0      = Self.makeZeroBuf(device, maxEePairs * 4)
         bufStandaloneEe1      = Self.makeZeroBuf(device, maxEePairs * 4)
         bufStandaloneCounters = Self.makeZeroBuf(device, 64)
+        // Keep BVH construction in setup for BVH callers. Other backends can switch later.
+        if config.backend == .bvh8 { _ = bvh8Buffers }
+        if config.backend == .stKnn { _ = stGeoBuffers }
     }
 
     /// Reset temporal candidate caches (call on simulation reset / teleport).
@@ -497,8 +503,10 @@ public final class FastCollisionEngine {
         memset(bufEeRevA.contents(), 0xFF, e * 4 * 4)
         memset(bufEeRevB.contents(), 0xFF, e * 4 * 4)
         memset(bufBvh8FastFlag.contents(), 0, 16)
+        if config.backend == .bvh8 { bvh8Buffers.resetWarmStart() }
         memset(bufStCflFlag.contents(), 0, 16)
         memset(bufStDoHashFlag.contents(), 0, 16)
+        stHashStateMayBeSet = false
         stepCounter = 0
         bvhDetectCount = 0
     }
@@ -533,11 +541,12 @@ public final class FastCollisionEngine {
             stepCounter &+= 1
             if !doBvh { return false }
 
+            let bvh = bvh8Buffers
             let curDetect = bvhDetectCount
             bvhDetectCount &+= 1
             let ping = (curDetect & 1) == 0
-            let curPos4 = ping ? bufBvh8Pos4A : bufBvh8Pos4B
-            let prevPos4 = ping ? bufBvh8Pos4B : bufBvh8Pos4A
+            let curPos4 = ping ? bvh.pos4A : bvh.pos4B
+            let prevPos4 = ping ? bvh.pos4B : bvh.pos4A
             let predictScale: Float = (stride > 1 && curDetect > 0) ? (0.5 * Float(stride - 1) / Float(stride)) : 0.0
 
             bvh8FaceU.queryRadius = qR; bvh8FaceU.queryRadiusSq = qR * qR; bvh8FaceU.predictScale = predictScale; bvh8FaceU.maxPairs = maxVt
@@ -546,20 +555,20 @@ public final class FastCollisionEngine {
             let fTg = (f + 511) / 512
             let eTg = (e + 511) / 512
             let vTg = (v + 511) / 512
-            enc.setComputePipelineState(psoBvh8RefitBothBottom)
+            enc.setComputePipelineState(pipelines.psoBvh8RefitBothBottom)
             enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
             enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
             enc.setBuffer(bufPos, offset: 0, index: 2)
-            enc.setBuffer(bufBvh8FaceVerts, offset: 0, index: 3)
-            enc.setBuffer(bufBvh8EdgeVerts, offset: 0, index: 4)
-            enc.setBuffer(bufBvh8FaceNodes, offset: 0, index: 5)
-            enc.setBuffer(bufBvh8EdgeNodes, offset: 0, index: 6)
-            enc.setBuffer(bufBvh8FaceScratchA, offset: 0, index: 7)
-            enc.setBuffer(bufBvh8EdgeScratchA, offset: 0, index: 8)
+            enc.setBuffer(bvh.faceVerts, offset: 0, index: 3)
+            enc.setBuffer(bvh.edgeVerts, offset: 0, index: 4)
+            enc.setBuffer(bvh.faceNodes, offset: 0, index: 5)
+            enc.setBuffer(bvh.edgeNodes, offset: 0, index: 6)
+            enc.setBuffer(bvh.faceScratchA, offset: 0, index: 7)
+            enc.setBuffer(bvh.edgeScratchA, offset: 0, index: 8)
             enc.setBuffer(curPos4, offset: 0, index: 9)
             enc.setBuffer(counters, offset: 0, index: 10)
             enc.setBuffer(prevPos4, offset: 0, index: 11)
-            enc.setBuffer(bufBvh8PredPos4, offset: 0, index: 12)
+            enc.setBuffer(bvh.predPos4, offset: 0, index: 12)
             enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 13)
             enc.dispatchThreadgroups(MTLSize(width: fTg + eTg + vTg, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
@@ -575,16 +584,16 @@ public final class FastCollisionEngine {
                 let eUpTg = (eIn > 0) ? ((Int(eIn) + 511) / 512) : 0
                 var up = Bvh8UpperParams(startLevel: startLvl, faceInCount: fIn, edgeInCount: eIn, faceTgCount: UInt32(fUpTg))
                 upperPasses.append((useAAsInput: useAAsInput, params: up, tgCount: fUpTg + eUpTg))
-                enc.setComputePipelineState(psoBvh8RefitBothUpper)
+                enc.setComputePipelineState(pipelines.psoBvh8RefitBothUpper)
                 enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
                 enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
                 enc.setBytes(&up, length: MemoryLayout<Bvh8UpperParams>.stride, index: 2)
-                enc.setBuffer(useAAsInput ? bufBvh8FaceScratchA : bufBvh8FaceScratchB, offset: 0, index: 3)
-                enc.setBuffer(useAAsInput ? bufBvh8EdgeScratchA : bufBvh8EdgeScratchB, offset: 0, index: 4)
-                enc.setBuffer(bufBvh8FaceNodes, offset: 0, index: 5)
-                enc.setBuffer(bufBvh8EdgeNodes, offset: 0, index: 6)
-                enc.setBuffer(useAAsInput ? bufBvh8FaceScratchB : bufBvh8FaceScratchA, offset: 0, index: 7)
-                enc.setBuffer(useAAsInput ? bufBvh8EdgeScratchB : bufBvh8EdgeScratchA, offset: 0, index: 8)
+                enc.setBuffer(useAAsInput ? bvh.faceScratchA : bvh.faceScratchB, offset: 0, index: 3)
+                enc.setBuffer(useAAsInput ? bvh.edgeScratchA : bvh.edgeScratchB, offset: 0, index: 4)
+                enc.setBuffer(bvh.faceNodes, offset: 0, index: 5)
+                enc.setBuffer(bvh.edgeNodes, offset: 0, index: 6)
+                enc.setBuffer(useAAsInput ? bvh.faceScratchB : bvh.faceScratchA, offset: 0, index: 7)
+                enc.setBuffer(useAAsInput ? bvh.edgeScratchB : bvh.edgeScratchA, offset: 0, index: 8)
                 enc.dispatchThreadgroups(MTLSize(width: fUpTg + eUpTg, height: 1, depth: 1),
                                          threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
                 enc.memoryBarrier(scope: .buffers)
@@ -595,22 +604,27 @@ public final class FastCollisionEngine {
             let qTgSize = 128
             var vtTgCount = UInt32((v + qTgSize - 1) / qTgSize)
             let eeTgCount = (e + qTgSize - 1) / qTgSize
-            enc.setComputePipelineState(psoBvh8QueryBoth)
+            enc.setComputePipelineState(pipelines.psoBvh8QueryBoth)
             enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
             enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
             enc.setBytes(&vtTgCount, length: 4, index: 2)
-            enc.setBuffer(stride > 1 ? bufBvh8PredPos4 : curPos4, offset: 0, index: 3)
-            enc.setBuffer(bufBvh8VertOrder, offset: 0, index: 4)
-            enc.setBuffer(bufBvh8FaceVerts, offset: 0, index: 5)
-            enc.setBuffer(bufBvh8EdgeVerts, offset: 0, index: 6)
-            enc.setBuffer(bufBvh8FaceNodes, offset: 0, index: 7)
-            enc.setBuffer(bufBvh8EdgeNodes, offset: 0, index: 8)
+            enc.setBuffer(stride > 1 ? bvh.predPos4 : curPos4, offset: 0, index: 3)
+            enc.setBuffer(bvh.vertOrder, offset: 0, index: 4)
+            enc.setBuffer(bvh.faceVerts, offset: 0, index: 5)
+            enc.setBuffer(bvh.edgeVerts, offset: 0, index: 6)
+            enc.setBuffer(bvh.faceNodes, offset: 0, index: 7)
+            enc.setBuffer(bvh.edgeNodes, offset: 0, index: 8)
             enc.setBuffer(counters, offset: 0, index: 9)
             enc.setBuffer(vtPairV, offset: 0, index: 10)
             enc.setBuffer(vtPairF, offset: 0, index: 11)
             enc.setBuffer(eePair0, offset: 0, index: 12)
             enc.setBuffer(eePair1, offset: 0, index: 13)
             enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
+            enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
+            enc.setBuffer(bvh.prevVt, offset: 0, index: 16)
+            enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
+            var warmStart: UInt32 = 1
+            enc.setBytes(&warmStart, length: 4, index: 18)
             enc.dispatchThreadgroups(MTLSize(width: Int(vtTgCount) + eeTgCount, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
 
@@ -622,10 +636,10 @@ public final class FastCollisionEngine {
                     upper1Tg: upperPasses.count > 1 ? UInt32(upperPasses[1].tgCount) : 0,
                     queryTg: vtTgCount + UInt32(eeTgCount)
                 )
-                enc.setComputePipelineState(psoBvh8PrepareCflIndirect)
+                enc.setComputePipelineState(pipelines.psoBvh8PrepareCflIndirect)
                 enc.setBytes(&cflU, length: MemoryLayout<Bvh8CflIndirectParams>.stride, index: 0)
                 enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 1)
-                enc.setBuffer(bufBvh8IndirectArgs, offset: 0, index: 2)
+                enc.setBuffer(bvh.indirectArgs, offset: 0, index: 2)
                 enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
                                          threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
                 enc.memoryBarrier(scope: .buffers)
@@ -633,60 +647,66 @@ public final class FastCollisionEngine {
                 let fullScale = Float(stride - 1) / Float(stride)
                 bvh8FaceU.predictScale = -fullScale
                 bvh8EdgeU.predictScale = -fullScale
-                enc.setComputePipelineState(psoBvh8RefitBothBottom)
+                enc.setComputePipelineState(pipelines.psoBvh8RefitBothBottom)
                 enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
                 enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
                 enc.setBuffer(bufPos, offset: 0, index: 2)
-                enc.setBuffer(bufBvh8FaceVerts, offset: 0, index: 3)
-                enc.setBuffer(bufBvh8EdgeVerts, offset: 0, index: 4)
-                enc.setBuffer(bufBvh8FaceNodes, offset: 0, index: 5)
-                enc.setBuffer(bufBvh8EdgeNodes, offset: 0, index: 6)
-                enc.setBuffer(bufBvh8FaceScratchA, offset: 0, index: 7)
-                enc.setBuffer(bufBvh8EdgeScratchA, offset: 0, index: 8)
+                enc.setBuffer(bvh.faceVerts, offset: 0, index: 3)
+                enc.setBuffer(bvh.edgeVerts, offset: 0, index: 4)
+                enc.setBuffer(bvh.faceNodes, offset: 0, index: 5)
+                enc.setBuffer(bvh.edgeNodes, offset: 0, index: 6)
+                enc.setBuffer(bvh.faceScratchA, offset: 0, index: 7)
+                enc.setBuffer(bvh.edgeScratchA, offset: 0, index: 8)
                 enc.setBuffer(curPos4, offset: 0, index: 9)
                 enc.setBuffer(counters, offset: 0, index: 10)
                 enc.setBuffer(prevPos4, offset: 0, index: 11)
-                enc.setBuffer(bufBvh8PredPos4, offset: 0, index: 12)
+                enc.setBuffer(bvh.predPos4, offset: 0, index: 12)
                 enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 13)
-                enc.dispatchThreadgroups(indirectBuffer: bufBvh8IndirectArgs, indirectBufferOffset: 0,
+                enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 0,
                                          threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
                 enc.memoryBarrier(scope: .buffers)
 
                 for (pIdx, passInfo) in upperPasses.prefix(2).enumerated() {
                     var up = passInfo.params
                     let inA = passInfo.useAAsInput
-                    enc.setComputePipelineState(psoBvh8RefitBothUpper)
+                    enc.setComputePipelineState(pipelines.psoBvh8RefitBothUpper)
                     enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
                     enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
                     enc.setBytes(&up, length: MemoryLayout<Bvh8UpperParams>.stride, index: 2)
-                    enc.setBuffer(inA ? bufBvh8FaceScratchA : bufBvh8FaceScratchB, offset: 0, index: 3)
-                    enc.setBuffer(inA ? bufBvh8EdgeScratchA : bufBvh8EdgeScratchB, offset: 0, index: 4)
-                    enc.setBuffer(bufBvh8FaceNodes, offset: 0, index: 5)
-                    enc.setBuffer(bufBvh8EdgeNodes, offset: 0, index: 6)
-                    enc.setBuffer(inA ? bufBvh8FaceScratchB : bufBvh8FaceScratchA, offset: 0, index: 7)
-                    enc.setBuffer(inA ? bufBvh8EdgeScratchB : bufBvh8EdgeScratchA, offset: 0, index: 8)
-                    enc.dispatchThreadgroups(indirectBuffer: bufBvh8IndirectArgs, indirectBufferOffset: (pIdx + 1) * 16,
+                    enc.setBuffer(inA ? bvh.faceScratchA : bvh.faceScratchB, offset: 0, index: 3)
+                    enc.setBuffer(inA ? bvh.edgeScratchA : bvh.edgeScratchB, offset: 0, index: 4)
+                    enc.setBuffer(bvh.faceNodes, offset: 0, index: 5)
+                    enc.setBuffer(bvh.edgeNodes, offset: 0, index: 6)
+                    enc.setBuffer(inA ? bvh.faceScratchB : bvh.faceScratchA, offset: 0, index: 7)
+                    enc.setBuffer(inA ? bvh.edgeScratchB : bvh.edgeScratchA, offset: 0, index: 8)
+                    enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: (pIdx + 1) * 16,
                                              threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
                     enc.memoryBarrier(scope: .buffers)
                 }
 
-                enc.setComputePipelineState(psoBvh8QueryBoth)
+                enc.setComputePipelineState(pipelines.psoBvh8QueryBoth)
                 enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
                 enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
                 enc.setBytes(&vtTgCount, length: 4, index: 2)
-                enc.setBuffer(bufBvh8PredPos4, offset: 0, index: 3)
-                enc.setBuffer(bufBvh8VertOrder, offset: 0, index: 4)
-                enc.setBuffer(bufBvh8FaceVerts, offset: 0, index: 5)
-                enc.setBuffer(bufBvh8EdgeVerts, offset: 0, index: 6)
-                enc.setBuffer(bufBvh8FaceNodes, offset: 0, index: 7)
-                enc.setBuffer(bufBvh8EdgeNodes, offset: 0, index: 8)
+                enc.setBuffer(bvh.predPos4, offset: 0, index: 3)
+                enc.setBuffer(bvh.vertOrder, offset: 0, index: 4)
+                enc.setBuffer(bvh.faceVerts, offset: 0, index: 5)
+                enc.setBuffer(bvh.edgeVerts, offset: 0, index: 6)
+                enc.setBuffer(bvh.faceNodes, offset: 0, index: 7)
+                enc.setBuffer(bvh.edgeNodes, offset: 0, index: 8)
                 enc.setBuffer(counters, offset: 0, index: 9)
                 enc.setBuffer(vtPairV, offset: 0, index: 10)
                 enc.setBuffer(vtPairF, offset: 0, index: 11)
                 enc.setBuffer(eePair0, offset: 0, index: 12)
                 enc.setBuffer(eePair1, offset: 0, index: 13)
                 enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
-                enc.dispatchThreadgroups(indirectBuffer: bufBvh8IndirectArgs, indirectBufferOffset: 48,
+                enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
+                // The corrective CFL pass searches at the full radius, as in cuda/src/bvh8.cu.
+                enc.setBuffer(bvh.prevVt, offset: 0, index: 16)
+                enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
+                var noWarmStart: UInt32 = 0
+                enc.setBytes(&noWarmStart, length: 4, index: 18)
+                enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
                                          threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
             }
             return true
@@ -703,7 +723,7 @@ public final class FastCollisionEngine {
             gridU.queryRadiusSq = qR * qR
 
             // 1. Clear counts & output counters
-            enc.setComputePipelineState(psoGridClear)
+            enc.setComputePipelineState(pipelines.psoGridClear)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufGridFaceCount, offset: 0, index: 1)
             enc.setBuffer(bufGridEdgeCount, offset: 0, index: 2)
@@ -713,7 +733,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 2. Hash & count faces + edges
-            enc.setComputePipelineState(psoGridCountPrims)
+            enc.setComputePipelineState(pipelines.psoGridCountPrims)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufPos, offset: 0, index: 1)
             enc.setBuffer(bufFaces, offset: 0, index: 2)
@@ -727,7 +747,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 3. Per-block 256-wide prefix scan (faces + edges)
-            enc.setComputePipelineState(psoGridScanBlocks)
+            enc.setComputePipelineState(pipelines.psoGridScanBlocks)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufGridFaceCount, offset: 0, index: 1)
             enc.setBuffer(bufGridEdgeCount, offset: 0, index: 2)
@@ -740,7 +760,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 4. Scan block sums (1 TG per array)
-            enc.setComputePipelineState(psoGridScanBlockSums)
+            enc.setComputePipelineState(pipelines.psoGridScanBlockSums)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufGridFaceBlockSums, offset: 0, index: 1)
             enc.setBuffer(bufGridEdgeBlockSums, offset: 0, index: 2)
@@ -749,7 +769,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 5. Add block sums to offsets & initialize cursors
-            enc.setComputePipelineState(psoGridAddInitCursor)
+            enc.setComputePipelineState(pipelines.psoGridAddInitCursor)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufGridFaceOffset, offset: 0, index: 1)
             enc.setBuffer(bufGridEdgeOffset, offset: 0, index: 2)
@@ -762,7 +782,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 6. Scatter faces & edges into sorted arrays
-            enc.setComputePipelineState(psoGridScatterPrims)
+            enc.setComputePipelineState(pipelines.psoGridScatterPrims)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufGridFaceHash, offset: 0, index: 1)
             enc.setBuffer(bufGridEdgeHash, offset: 0, index: 2)
@@ -778,7 +798,7 @@ public final class FastCollisionEngine {
             let qTgSize = 128
             let vtTgCount = (v + qTgSize - 1) / qTgSize
             let eeTgCount = (e + qTgSize - 1) / qTgSize
-            enc.setComputePipelineState(psoGridQueryBoth)
+            enc.setComputePipelineState(pipelines.psoGridQueryBoth)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufPos, offset: 0, index: 1)
             enc.setBuffer(bufFaces, offset: 0, index: 2)
@@ -809,6 +829,7 @@ public final class FastCollisionEngine {
             doHash = config.hashStride > 1 ? 2 : 1
         }
         stU.detectCount = curDetect
+        stU.edgeProbePhase = curDetect
         stU.queryRadius = qR
         stU.maxVtPairs = maxVt
         stU.maxEePairs = maxEe
@@ -829,10 +850,9 @@ public final class FastCollisionEngine {
 
         let clearThreads = (Int(hashBuckets) + 3) / 4
         let clearTg = (clearThreads + 255) / 256
-        let insertTg = (f + 255) / 256
 
         if doHash != 0 {
-            enc.setComputePipelineState(psoStClear)
+            enc.setComputePipelineState(pipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
             enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
             enc.setBuffer(counters, offset: 0, index: 2)
@@ -840,18 +860,9 @@ public final class FastCollisionEngine {
             enc.dispatchThreadgroups(MTLSize(width: clearTg, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
-
-            enc.setComputePipelineState(psoStInsert)
-            enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
-            enc.setBuffer(bufPos, offset: 0, index: 1)
-            enc.setBuffer(bufFaces, offset: 0, index: 2)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
-            enc.dispatchThreadgroups(MTLSize(width: insertTg, height: 1, depth: 1),
-                                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-            enc.memoryBarrier(scope: .buffers)
+            stHashStateMayBeSet = true
         } else if config.hashStride > 1 && curDetect > 0 {
-            enc.setComputePipelineState(psoStCflCheck)
+            enc.setComputePipelineState(pipelines.psoStCflCheck)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
             enc.setBuffer(bufPos, offset: 0, index: 1)
             enc.setBuffer(bufStPrevPos4, offset: 0, index: 2)
@@ -861,8 +872,8 @@ public final class FastCollisionEngine {
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
 
-            var cflU = StCflIndirectParams(clearTg: UInt32(clearTg), insertTg: UInt32(insertTg))
-            enc.setComputePipelineState(psoStCflPrepare)
+            var cflU = StCflIndirectParams(clearTg: UInt32(clearTg))
+            enc.setComputePipelineState(pipelines.psoStCflPrepare)
             enc.setBytes(&cflU, length: MemoryLayout<StCflIndirectParams>.stride, index: 0)
             enc.setBuffer(bufStCflFlag, offset: 0, index: 1)
             enc.setBuffer(bufStDoHashFlag, offset: 0, index: 2)
@@ -870,8 +881,9 @@ public final class FastCollisionEngine {
             enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
+            stHashStateMayBeSet = true
 
-            enc.setComputePipelineState(psoStClear)
+            enc.setComputePipelineState(pipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
             enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
             enc.setBuffer(counters, offset: 0, index: 2)
@@ -879,18 +891,23 @@ public final class FastCollisionEngine {
             enc.dispatchThreadgroups(indirectBuffer: bufStIndirectArgs, indirectBufferOffset: 0,
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
-
-            enc.setComputePipelineState(psoStInsert)
-            enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
-            enc.setBuffer(bufPos, offset: 0, index: 1)
-            enc.setBuffer(bufFaces, offset: 0, index: 2)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
-            enc.dispatchThreadgroups(indirectBuffer: bufStIndirectArgs, indirectBufferOffset: 16,
-                                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-            enc.memoryBarrier(scope: .buffers)
         } else {
-            enc.setComputePipelineState(psoStClear)
+            if stHashStateMayBeSet {
+                // hashStride was lowered to 0 after the hash had been in use. Clear the CFL refresh
+                // flag (no CFL check ran on this step, so st_cfl_prepare writes 0) and the record of
+                // the last build, or the kernels would go on probing the old table.
+                var cflU = StCflIndirectParams(clearTg: 0, forgetBuild: 1)
+                enc.setComputePipelineState(pipelines.psoStCflPrepare)
+                enc.setBytes(&cflU, length: MemoryLayout<StCflIndirectParams>.stride, index: 0)
+                enc.setBuffer(bufStCflFlag, offset: 0, index: 1)
+                enc.setBuffer(bufStDoHashFlag, offset: 0, index: 2)
+                enc.setBuffer(bufStIndirectArgs, offset: 0, index: 3)
+                enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+                enc.memoryBarrier(scope: .buffers)
+                stHashStateMayBeSet = false
+            }
+            enc.setComputePipelineState(pipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
             enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
             enc.setBuffer(counters, offset: 0, index: 2)
@@ -900,10 +917,27 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
         }
 
-        enc.setComputePipelineState(psoStVt)
+        // Rewrite the per-step geometry records on every step. The same pass files the faces in the
+        // hash when this step refreshes it (doHash, or the CFL trigger in bufStDoHashFlag).
+        let geo = stGeoBuffers
+        enc.setComputePipelineState(pipelines.psoStPackInsert)
         enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
         enc.setBuffer(bufPos, offset: 0, index: 1)
         enc.setBuffer(bufFaces, offset: 0, index: 2)
+        enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
+        enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
+        enc.setBuffer(bufEdges, offset: 0, index: 5)
+        enc.setBuffer(geo.face, offset: 0, index: 6)
+        enc.setBuffer(geo.edge, offset: 0, index: 7)
+        enc.setBuffer(bufStDoHashFlag, offset: 0, index: 8)
+        enc.dispatchThreadgroups(MTLSize(width: max(1, (max(f, e) + 255) / 256), height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.memoryBarrier(scope: .buffers)
+
+        enc.setComputePipelineState(pipelines.psoStVt)
+        enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
+        enc.setBuffer(bufPos, offset: 0, index: 1)
+        enc.setBuffer(geo.face, offset: 0, index: 2)
         enc.setBuffer(bufVertGraph8, offset: 0, index: 3)
         enc.setBuffer(bufFaceAdj4, offset: 0, index: 4)
         enc.setBuffer(bufFaceHashCount, offset: 0, index: 5)
@@ -918,14 +952,14 @@ public final class FastCollisionEngine {
         enc.setBuffer(bufVertFace2, offset: 0, index: 14)
         enc.setBuffer(vtRevIn, offset: 0, index: 15)
         enc.setBuffer(vtRevOut, offset: 0, index: 16)
+        enc.setBuffer(bufVertAdj8, offset: 0, index: 17)
         enc.dispatchThreadgroups(MTLSize(width: (v + 127) / 128, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         enc.memoryBarrier(scope: .buffers)
 
-        enc.setComputePipelineState(psoStEe)
+        enc.setComputePipelineState(pipelines.psoStEe)
         enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
-        enc.setBuffer(bufPos, offset: 0, index: 1)
-        enc.setBuffer(bufEdges, offset: 0, index: 2)
+        enc.setBuffer(geo.edge, offset: 0, index: 1)
         enc.setBuffer(bufEdgeAdj8, offset: 0, index: 3)
         enc.setBuffer(vtOut, offset: 0, index: 4)
         enc.setBuffer(bufFaceEdges, offset: 0, index: 5)
@@ -934,7 +968,7 @@ public final class FastCollisionEngine {
         enc.setBuffer(counters, offset: 0, index: 8)
         enc.setBuffer(eePair0, offset: 0, index: 9)
         enc.setBuffer(eePair1, offset: 0, index: 10)
-        enc.setBuffer(bufVertGraph8, offset: 0, index: 11)
+        enc.setBuffer(bufVertAdj8, offset: 0, index: 11)
         enc.setBuffer(bufFaceHashCount, offset: 0, index: 12)
         enc.setBuffer(bufFaceHashSlots, offset: 0, index: 13)
         enc.setBuffer(bufStDoHashFlag, offset: 0, index: 14)
@@ -997,23 +1031,20 @@ public final class FastCollisionEngine {
 
     public func detect(positions: [Float], queryRadius: Float? = nil) -> CollisionResult {
         let qR = queryRadius ?? config.queryRadius
-        var vtV = [UInt32](repeating: 0, count: maxVtPairs)
-        var vtF = [UInt32](repeating: 0, count: maxVtPairs)
-        var ee0 = [UInt32](repeating: 0, count: maxEePairs)
-        var ee1 = [UInt32](repeating: 0, count: maxEePairs)
-        let res = positions.withUnsafeBufferPointer { pBuf in
-            detectRaw(
-                positionsPtr: pBuf.baseAddress!,
-                queryRadius: qR,
-                outVtV: &vtV, outVtF: &vtF,
-                outEe0: &ee0, outEe1: &ee1
-            )
+        let res = positions.withUnsafeBufferPointer { positions in
+            detectRaw(positionsPtr: positions.baseAddress!, queryRadius: qR,
+                      outVtV: nil, outVtF: nil, outEe0: nil, outEe1: nil)
+        }
+
+        func copyIDs(_ buffer: MTLBuffer, count: Int) -> [UInt32] {
+            let ids = buffer.contents().assumingMemoryBound(to: UInt32.self)
+            return Array(UnsafeBufferPointer(start: ids, count: count))
         }
         return CollisionResult(
-            vtV: Array(vtV.prefix(res.vtCount)),
-            vtF: Array(vtF.prefix(res.vtCount)),
-            ee0: Array(ee0.prefix(res.eeCount)),
-            ee1: Array(ee1.prefix(res.eeCount)),
+            vtV: copyIDs(bufStandaloneVtV, count: res.vtCount),
+            vtF: copyIDs(bufStandaloneVtF, count: res.vtCount),
+            ee0: copyIDs(bufStandaloneEe0, count: res.eeCount),
+            ee1: copyIDs(bufStandaloneEe1, count: res.eeCount),
             gpuMs: res.gpuMs
         )
     }

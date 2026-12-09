@@ -5,6 +5,7 @@ EXPORTS
     fcd_destroy
     fcd_set_backend
     fcd_reset
+    fcd_get_pair_capacity
     fcd_edge_count
     fcd_get_edges
     fcd_detect
