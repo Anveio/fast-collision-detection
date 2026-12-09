@@ -1,4 +1,5 @@
 #include "fcd_internal.cuh"
+#include "fcd_core.h"
 
 namespace fcd {
 
@@ -21,115 +22,17 @@ __device__ __forceinline__ __half2 roundUpHalf2(float a, float b) {
 }
 
 __device__ __forceinline__ float bvhTriDistSq(float3 a, float3 b, float3 c, float3 p) {
-    float collapsedD2;
-    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
-
-    const float3 ab = f3_sub(b, a);
-    const float3 ac = f3_sub(c, a);
-    const float3 ap = f3_sub(p, a);
-    const float d1 = f3_dot(ab, ap), d2 = f3_dot(ac, ap);
-    if (d1 <= 0.0f && d2 <= 0.0f) return f3_dot(ap, ap);
-
-    const float3 bp = f3_sub(p, b);
-    const float d3 = f3_dot(ab, bp), d4 = f3_dot(ac, bp);
-    if (d3 >= 0.0f && d4 <= d3) return f3_dot(bp, bp);
-
-    const float vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-        const float3 diff = f3_fma(ab, -(d1 / (d1 - d3)), ap);
-        return f3_dot(diff, diff);
-    }
-
-    const float3 cp = f3_sub(p, c);
-    const float d5 = f3_dot(ab, cp), d6 = f3_dot(ac, cp);
-    if (d6 >= 0.0f && d5 <= d6) return f3_dot(cp, cp);
-
-    const float vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-        const float3 diff = f3_fma(ac, -(d2 / (d2 - d6)), ap);
-        return f3_dot(diff, diff);
-    }
-
-    const float va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        const float3 diff = f3_fma(f3_sub(c, b), -w, bp);
-        return f3_dot(diff, diff);
-    }
-
-    const float denom = 1.0f / (va + vb + vc);
-    const float3 diff = f3_fma(ac, -(vc * denom), f3_fma(ab, -(vb * denom), ap));
-    return f3_dot(diff, diff);
+    return fcd_tri_dist_sq(a, b, c, p);
 }
 
 __device__ __forceinline__ float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
-    float collapsedD2;
-    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
-
-    const float3 ap = f3_sub(p, a);
-    const float3 ab = f3_sub(b, a);
-    const float3 ac = f3_sub(c, a);
-    const float3 n = f3_cross(ab, ac);
-    const float dPlane = f3_dot(ap, n);
-    const float nn = f3_dot(n, n);
-    if (dPlane * dPlane > r2 * nn) return 1.0e20f;
-
-    const float d1 = f3_dot(ab, ap), d2 = f3_dot(ac, ap);
-    if (d1 <= 0.0f && d2 <= 0.0f) return f3_dot(ap, ap);
-
-    const float3 bp = f3_sub(p, b);
-    const float d3 = f3_dot(ab, bp), d4 = f3_dot(ac, bp);
-    if (d3 >= 0.0f && d4 <= d3) return f3_dot(bp, bp);
-
-    const float vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-        const float3 diff = f3_fma(ab, -(d1 / (d1 - d3)), ap);
-        return f3_dot(diff, diff);
-    }
-
-    const float3 cp = f3_sub(p, c);
-    const float d5 = f3_dot(ab, cp), d6 = f3_dot(ac, cp);
-    if (d6 >= 0.0f && d5 <= d6) return f3_dot(cp, cp);
-
-    const float vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-        const float3 diff = f3_fma(ac, -(d2 / (d2 - d6)), ap);
-        return f3_dot(diff, diff);
-    }
-
-    const float va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        const float3 diff = f3_fma(f3_sub(c, b), -w, bp);
-        return f3_dot(diff, diff);
-    }
-    return (nn > 0.0f) ? (dPlane * dPlane / nn) : bvhTriDistSq(a, b, c, p);
+    return fcd_tri_dist_sq_bounded(a, b, c, p, r2);
 }
 
 __device__ __forceinline__ float bvhEdgeDistSqFast(
     float3 p1, float3 d1, float a, float invA, float3 p2, float3 q2
 ) {
-    const float3 r = f3_sub(p1, p2);
-    const float3 d2 = f3_sub(q2, p2);
-    const float e = f3_dot(d2, d2);
-    const float b = f3_dot(d1, d2);
-    const float c = f3_dot(d1, r);
-    const float f = f3_dot(d2, r);
-    const float denom = fmaf(a, e, -(b * b));
-    float s = (denom > 1.0e-12f * a * e) ? clamp01(fmaf(b, f, -(c * e)) / denom) : 0.0f;
-    const float tNum = fmaf(b, s, f);
-    float t;
-    if (tNum <= 0.0f) {
-        t = 0.0f;
-        s = clamp01(-c * invA);
-    } else if (tNum >= e) {
-        t = 1.0f;
-        s = clamp01((b - c) * invA);
-    } else {
-        t = tNum / e;
-    }
-    const float3 diff = f3_sub(f3_fma(d1, s, r), f3_mul(d2, t));
-    return f3_dot(diff, diff);
+    return fcd_edge_dist_sq_bvh(p1, d1, a, invA, p2, q2);
 }
 
 __device__ __forceinline__ void bvh8PackNode(
@@ -424,16 +327,9 @@ __device__ __forceinline__ bool anyEq4(uint4 v, uint32_t target) {
 template <int TOP_K>
 __device__ __forceinline__ uint32_t bvh8WorstIdx(const float* d) {
     if constexpr (TOP_K == 4) {
-        const uint32_t w0 = (d[1] > d[0]) ? 1u : 0u;
-        const uint32_t w1 = (d[3] > d[2]) ? 3u : 2u;
-        return (d[w1] > d[w0]) ? w1 : w0;
+        return fcd_bvh8_worst_idx_4(d);
     } else {
-        uint32_t w = 0u;
-        #pragma unroll
-        for (int i = 1; i < TOP_K; ++i) {
-            if (d[i] > d[w]) w = static_cast<uint32_t>(i);
-        }
-        return w;
+        return fcd_bvh8_worst_idx_k(d, static_cast<uint32_t>(TOP_K));
     }
 }
 
@@ -566,7 +462,7 @@ __global__ void bvh8_query_both_kernel(
         const __half2 hiX = __half2half2(roundUpHalf(p.x));
         const __half2 hiY = __half2half2(roundUpHalf(p.y));
         const __half2 hiZ = __half2half2(roundUpHalf(p.z));
-        __half r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+        __half r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
 
         uint32_t curLvl = faceU.numLevels - 1u;
         uint32_t curIdx = 0u;
@@ -613,7 +509,7 @@ __global__ void bvh8_query_both_kernel(
                 if (r2 == 0.0f) {
                     hasNode = false;
                 } else {
-                    r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                 }
             }
         }
@@ -663,7 +559,7 @@ __global__ void bvh8_query_both_kernel(
                                 if (topCnt == static_cast<uint32_t>(TOP_K)) {
                                     worstIdx = bvh8WorstIdx<TOP_K>(topD2);
                                     r2 = topD2[worstIdx];
-                                    r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+                                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                                 }
                             } else {
                                 topId[worstIdx] = fv.w;
@@ -671,7 +567,7 @@ __global__ void bvh8_query_both_kernel(
                                 topD2[worstIdx] = d2;
                                 worstIdx = bvh8WorstIdx<TOP_K>(topD2);
                                 r2 = topD2[worstIdx];
-                                r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+                                r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                             }
                         }
                     }
@@ -755,7 +651,7 @@ __global__ void bvh8_query_both_kernel(
         const __half2 hiY = __half2half2(roundUpHalf(hiE.y));
         const __half2 hiZ = __half2half2(roundUpHalf(hiE.z));
         float r2 = edgeU.queryRadiusSq;
-        __half r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+        __half r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
 
         uint32_t curLvl = edgeU.numLevels - 1u;
         uint32_t curIdx = 0u;
@@ -800,7 +696,7 @@ __global__ void bvh8_query_both_kernel(
                 if (r2 == 0.0f) {
                     hasNode = false;
                 } else {
-                    r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                 }
             }
         }
@@ -858,7 +754,7 @@ __global__ void bvh8_query_both_kernel(
                                 if (topCnt == static_cast<uint32_t>(TOP_K)) {
                                     worstIdx = bvh8WorstIdx<TOP_K>(topD2);
                                     r2 = topD2[worstIdx];
-                                    r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+                                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                                 }
                             } else {
                                 topId[worstIdx] = ov.z;
@@ -866,7 +762,7 @@ __global__ void bvh8_query_both_kernel(
                                 topD2[worstIdx] = d2;
                                 worstIdx = bvh8WorstIdx<TOP_K>(topD2);
                                 r2 = topD2[worstIdx];
-                                r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+                                r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                             }
                         }
                     }
@@ -997,13 +893,10 @@ cudaError_t launchBvh8(
 
     uint32_t startLvl = 3u;
     bool useAAsInput = true;
-    while (startLvl < faceU.numLevels || startLvl < edgeU.numLevels) {
-        const uint32_t fIn = (startLvl < faceU.numLevels) ? faceU.levelCount[startLvl - 1u] : 0u;
-        const uint32_t eIn = (startLvl < edgeU.numLevels) ? edgeU.levelCount[startLvl - 1u] : 0u;
-        const uint32_t fUpTg = (fIn > 0u) ? ((fIn + 511u) / 512u) : 0u;
-        const uint32_t eUpTg = (eIn > 0u) ? ((eIn + 511u) / 512u) : 0u;
-        Bvh8UpperParams up{ startLvl, fIn, eIn, fUpTg };
-        bvh8_refit_both_upper_kernel<<<fUpTg + eUpTg, 512, 0, stream>>>(
+    Bvh8UpperParams up{};
+    uint32_t totalUpperTgs = 0u;
+    while (fcd_core_bvh8_upper_step(&faceU, &edgeU, startLvl, &up, &totalUpperTgs)) {
+        bvh8_refit_both_upper_kernel<<<totalUpperTgs, 512, 0, stream>>>(
             faceU, edgeU, up,
             useAAsInput ? d_faceScratchA : d_faceScratchB,
             useAAsInput ? d_edgeScratchA : d_edgeScratchB,
@@ -1057,13 +950,8 @@ cudaError_t launchBvh8(
 
         startLvl = 3u;
         useAAsInput = true;
-        while (startLvl < faceU2.numLevels || startLvl < edgeU2.numLevels) {
-            const uint32_t fIn = (startLvl < faceU2.numLevels) ? faceU2.levelCount[startLvl - 1u] : 0u;
-            const uint32_t eIn = (startLvl < edgeU2.numLevels) ? edgeU2.levelCount[startLvl - 1u] : 0u;
-            const uint32_t fUpTg = (fIn > 0u) ? ((fIn + 511u) / 512u) : 0u;
-            const uint32_t eUpTg = (eIn > 0u) ? ((eIn + 511u) / 512u) : 0u;
-            Bvh8UpperParams up{ startLvl, fIn, eIn, fUpTg };
-            bvh8_refit_both_upper_kernel<<<fUpTg + eUpTg, 512, 0, stream>>>(
+        while (fcd_core_bvh8_upper_step(&faceU2, &edgeU2, startLvl, &up, &totalUpperTgs)) {
+            bvh8_refit_both_upper_kernel<<<totalUpperTgs, 512, 0, stream>>>(
                 faceU2, edgeU2, up,
                 useAAsInput ? d_faceScratchA : d_faceScratchB,
                 useAAsInput ? d_edgeScratchA : d_edgeScratchB,

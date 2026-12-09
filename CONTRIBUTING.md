@@ -35,7 +35,9 @@ Paste the Markdown output of `bash scripts/score.sh` (before & after on your mac
   - `WARN`: Valid output (`Invalid == 0`, `Bloat <= 2.5x`), but below the `90% / 80%` recall target (open hillclimb target!).
   - `FAIL`: Illegal pairs (`Invalid > 0`), excessive bloat (`> 2.5x`), or collapsed recall (`VT Crit < 50%` or `EE Crit < 20%`).
 - **Core files to hack on:**
+  - `core/` — shared C++17 mesh topology, BVH8 ordering/layout, config & per-step scheduling (used by both Metal via SwiftPM and CUDA via CMake/`build_cuda.*`)
+  - `Sources/FastCollision/Resources/fcd_gpu_common.h` — shared GPU constants, uniform structs, and distance/hash/top-K math (included by both Metal `.metal` and CUDA `.cu`)
   - `Sources/FastCollision/Resources/StKnn.metal` & `cuda/src/st_knn.cu` — Spatio-Temporal k-NN kernels
   - `Sources/FastCollision/Resources/Bvh8.metal` & `cuda/src/bvh8.cu` — 8-wide FP16 GPU BVH8 kernels
   - `Sources/FastCollision/FastCollisionEngine.swift` & `cuda/src/fast_collision_engine.cu` — dispatch & scheduling
-  - `Sources/FastCollision/CollisionMesh.swift` & `cuda/src/collision_mesh.cpp` — topology tables & tree ordering
+  - `Sources/FastCollision/CollisionMesh.swift` & `core/src/collision_mesh.cpp` — topology tables & tree ordering

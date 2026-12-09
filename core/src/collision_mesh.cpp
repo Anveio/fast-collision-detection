@@ -1,4 +1,4 @@
-#include "collision_mesh.hpp"
+#include "fcd_mesh.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,20 +31,28 @@ CollisionMesh::CollisionMesh(
     const uint32_t* facesPtr,
     uint32_t fCount,
     const uint32_t* explicitEdgesPtr,
-    uint32_t explicitEdgeCount
+    uint32_t explicitEdgeCount,
+    bool useExplicitEdges
 ) {
     vertexCount = vCount;
     faceCount = fCount;
-    restPositions.assign(restPosPtr, restPosPtr + static_cast<size_t>(vCount) * 3);
-    faces.assign(facesPtr, facesPtr + static_cast<size_t>(fCount) * 3);
+    if (restPosPtr && vCount > 0u) {
+        restPositions.assign(restPosPtr, restPosPtr + static_cast<size_t>(vCount) * 3);
+    }
+    if (facesPtr && fCount > 0u) {
+        faces.assign(facesPtr, facesPtr + static_cast<size_t>(fCount) * 3);
+    }
 
     // 1) Build unique undirected edges (or use caller-provided edge list) + faceEdges in one pass
+    const bool hasExplicitEdges = useExplicitEdges || (explicitEdgesPtr != nullptr);
     std::unordered_map<uint64_t, uint32_t> edgeKeyToId;
-    if (explicitEdgesPtr != nullptr) {
-        edges.assign(explicitEdgesPtr, explicitEdgesPtr + static_cast<size_t>(explicitEdgeCount) * 2);
-        edgeKeyToId.reserve(static_cast<size_t>(explicitEdgeCount) * 2);
-        for (uint32_t e = 0; e < explicitEdgeCount; ++e) {
-            edgeKeyToId[makeEdgeKey(edges[e * 2], edges[e * 2 + 1])] = e;
+    if (hasExplicitEdges) {
+        if (explicitEdgesPtr && explicitEdgeCount > 0u) {
+            edges.assign(explicitEdgesPtr, explicitEdgesPtr + static_cast<size_t>(explicitEdgeCount) * 2);
+            edgeKeyToId.reserve(static_cast<size_t>(explicitEdgeCount) * 2);
+            for (uint32_t e = 0; e < explicitEdgeCount; ++e) {
+                edgeKeyToId[makeEdgeKey(edges[e * 2], edges[e * 2 + 1])] = e;
+            }
         }
     } else {
         edges.reserve(static_cast<size_t>(fCount) * 3);
@@ -61,7 +69,7 @@ CollisionMesh::CollisionMesh(
             auto it = edgeKeyToId.find(key);
             if (it != edgeKeyToId.end()) {
                 faceEdges[base + k] = it->second;
-            } else if (explicitEdgesPtr == nullptr) {
+            } else if (!hasExplicitEdges) {
                 const uint32_t id = static_cast<uint32_t>(edges.size() / 2);
                 edges.push_back(a < b ? a : b);
                 edges.push_back(a < b ? b : a);
@@ -360,7 +368,12 @@ std::vector<uint32_t> CollisionMesh::buildBvh8Order(
         }
     };
 
-    const int shift = 3 * std::max(0, numLevels - 1);
+    const int maxShift = static_cast<int>(sizeof(size_t) * 8) - 4;
+    int shift = 0;
+    if (numLevels > 1) {
+        const int clampedLevels = std::min(numLevels - 1, maxShift / 3);
+        shift = 3 * clampedLevels;
+    }
     const size_t rootSpan = size_t(1) << shift;
     partitionPow2(partitionPow2, 0, n, rootSpan * 4);
     return order;

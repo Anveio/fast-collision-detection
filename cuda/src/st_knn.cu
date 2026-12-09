@@ -3,87 +3,18 @@
 namespace fcd {
 
 __device__ __forceinline__ uint32_t hashCell3(int32_t cx, int32_t cy, int32_t cz, uint32_t mask) {
-    const uint32_t h = (static_cast<uint32_t>(cx) * 73856093u)
-                     + (static_cast<uint32_t>(cy) * 19349663u)
-                     + (static_cast<uint32_t>(cz) * 83492791u);
-    return h & mask;
+    return fcd_hash_cell3(cx, cy, cz, mask);
 }
 
-// Closest point on a triangle by Voronoi region (Ericson), written without data-dependent control
-// flow. Each region's squared distance is formed by the same expression its early return would
-// use, and the first matching region is selected, so the result is the one the early-return
-// chain gives. Threads of one warp land in different regions, which makes the warp run every
-// arm of a branchy version anyway.
 __device__ __forceinline__ float triangleDistSq(float3 a, float3 b, float3 c, float3 p) {
-    const float3 ab = f3_sub(b, a);
-    const float3 ac = f3_sub(c, a);
-    const float3 ap = f3_sub(p, a);
-    const float3 bp = f3_sub(p, b);
-    const float3 cp = f3_sub(p, c);
-    const float d1 = f3_dot(ab, ap), d2 = f3_dot(ac, ap);
-    const float d3 = f3_dot(ab, bp), d4 = f3_dot(ac, bp);
-    const float d5 = f3_dot(ab, cp), d6 = f3_dot(ac, cp);
-    const float vc = d1 * d4 - d3 * d2;
-    const float vb = d5 * d2 - d1 * d6;
-    const float va = d3 * d6 - d5 * d4;
-    const float e43 = d4 - d3, e56 = d5 - d6;
-
-    const bool rA  = (d1 <= 0.0f) & (d2 <= 0.0f);
-    const bool rB  = (d3 >= 0.0f) & (d4 <= d3);
-    const bool rAB = (vc <= 0.0f) & (d1 >= 0.0f) & (d3 <= 0.0f);
-    const bool rC  = (d6 >= 0.0f) & (d5 <= d6);
-    const bool rAC = (vb <= 0.0f) & (d2 >= 0.0f) & (d6 <= 0.0f);
-    const bool rBC = (va <= 0.0f) & (e43 >= 0.0f) & (e56 >= 0.0f);
-
-    // A region's quotient is only used when that region is selected; guard the others' divisors.
-    const float dAB = d1 - d3, dAC = d2 - d6, dBC = e43 + e56, dIn = va + vb + vc;
-    const float tAB = d1 / (dAB != 0.0f ? dAB : 1.0f);
-    const float tAC = d2 / (dAC != 0.0f ? dAC : 1.0f);
-    const float tBC = e43 / (dBC != 0.0f ? dBC : 1.0f);
-    const float inv = 1.0f / (dIn != 0.0f ? dIn : 1.0f);
-
-    const float3 toFace = f3_fma(ac, -(vc * inv), f3_fma(ab, -(vb * inv), ap));
-    const float3 toBC = f3_fma(f3_sub(c, b), -tBC, bp);
-    const float3 toAC = f3_fma(ac, -tAC, ap);
-    const float3 toAB = f3_fma(ab, -tAB, ap);
-    // Later selects take priority, matching the order of the early returns.
-    float distSq = f3_dot(toFace, toFace);
-    distSq = rBC ? f3_dot(toBC, toBC) : distSq;
-    distSq = rAC ? f3_dot(toAC, toAC) : distSq;
-    distSq = rC  ? f3_dot(cp, cp) : distSq;
-    distSq = rAB ? f3_dot(toAB, toAB) : distSq;
-    distSq = rB  ? f3_dot(bp, bp) : distSq;
-    distSq = rA  ? f3_dot(ap, ap) : distSq;
-
-    // Coincident corners (a face collapsed to a segment or a point) are rare: keep their exact path.
-    float collapsedD2;
-    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) distSq = collapsedD2;
-    return distSq;
+    return fcd_tri_dist_sq_branchless(a, b, c, p);
 }
 
 __device__ __forceinline__ float closestEdgeEdgeDistSqFast(
     float3 p1, float3 d1, float a, float invA,
     float3 p2, float3 d2, float e, float invE
 ) {
-    const float3 r = f3_sub(p1, p2);
-    const float f = f3_dot(d2, r);
-    const float c = f3_dot(d1, r);
-    const float b = f3_dot(d1, d2);
-    const float3 n = f3_cross(d1, d2);
-    const float denom = f3_dot(n, n);
-    float s = (denom > 1.0e-12f * a * e)
-            ? clamp01(f3_dot(f3_cross(d2, r), n) / denom)
-            : 0.0f;
-    float t = fmaf(b, s, f) * invE;
-    if (t <= 0.0f) {
-        t = 0.0f;
-        s = clamp01(-c * invA);
-    } else if (t >= 1.0f) {
-        t = 1.0f;
-        s = clamp01((b - c) * invA);
-    }
-    const float3 diff = f3_sub(f3_fma(d1, s, r), f3_mul(d2, t));
-    return f3_dot(diff, diff);
+    return fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, invE);
 }
 
 // ---------- Kernel 0a/0b: CFL Motion Check + Hash Trigger (when hashStride > 1 & off-hash) ----------

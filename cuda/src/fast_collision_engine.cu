@@ -1,5 +1,6 @@
 #include "fast_collision.h"
 #include "fast_collision_cuda.h"
+#include "fcd_core.h"
 #include "collision_mesh.hpp"
 #include "fcd_internal.cuh"
 #include "meshlet_knn.cuh"
@@ -54,35 +55,6 @@ static T* allocZeroDevice(size_t count) {
         return nullptr;
     }
     return ptr;
-}
-
-static void buildBvh8Layout(
-    uint32_t count,
-    uint32_t vertexCount,
-    uint32_t maxPairs,
-    float queryRadius,
-    Bvh8CudaParams& outParams,
-    uint32_t& outTotalNodes
-) {
-    std::memset(&outParams, 0, sizeof(outParams));
-    uint32_t total = 0u;
-    uint32_t cur = std::max<uint32_t>(1u, (count + 7u) / 8u);
-    uint32_t lvl = 0u;
-    while (true) {
-        outParams.levelOffset[lvl] = total;
-        outParams.levelCount[lvl] = cur;
-        total += cur;
-        ++lvl;
-        if (cur == 1u || lvl >= 8u) break;
-        cur = (cur + 7u) / 8u;
-    }
-    outParams.vertexCount = vertexCount;
-    outParams.primCount = count;
-    outParams.numLevels = lvl;
-    outParams.maxPairs = maxPairs;
-    outParams.queryRadius = queryRadius;
-    outParams.queryRadiusSq = queryRadius * queryRadius;
-    outTotalNodes = total;
 }
 
 class FastCollisionCudaEngine {
@@ -185,18 +157,17 @@ public:
         uint32_t fCount,
         const FcdConfig& cfg
     ) : mesh(restPos, vCount, facesPtr, fCount), config(cfg) {
-        if (config.query_radius <= 0.0f) config.query_radius = 0.0075f;
+        config.query_radius = fcd_core_resolve_query_radius(config.query_radius);
         if (config.bvh_stride == 0u) config.bvh_stride = 1u;
 
-        bvhTopK = std::min(16, std::max(4, static_cast<int>(4u * config.bvh_stride)));
+        bvhTopK = static_cast<int>(fcd_core_resolve_bvh_top_k(config.bvh_stride, 0u));
         const uint32_t v = mesh.vertexCount;
         const uint32_t f = mesh.faceCount;
         const uint32_t e = mesh.edgeCount;
         // st-knn emits up to 4 pairs per query, bvh8 up to bvhTopK (>= 4). Size for the
         // larger regardless of the starting backend so fcd_set_backend can't overflow.
-        const uint32_t pairsPerQuery = static_cast<uint32_t>(bvhTopK);
-        maxVtPairs = config.max_vt_pairs > 0u ? config.max_vt_pairs : std::max<uint32_t>(64u, v * pairsPerQuery);
-        maxEePairs = config.max_ee_pairs > 0u ? config.max_ee_pairs : std::max<uint32_t>(64u, e * pairsPerQuery);
+        maxVtPairs = fcd_core_resolve_max_pairs(v, config.max_vt_pairs, static_cast<uint32_t>(bvhTopK));
+        maxEePairs = fcd_core_resolve_max_pairs(e, config.max_ee_pairs, static_cast<uint32_t>(bvhTopK));
 
         int devCount = 0;
         if (cudaGetDeviceCount(&devCount) != cudaSuccess || devCount <= 0) return;
@@ -226,8 +197,7 @@ public:
         d_vertAdj8 = uploadDevice(vertAdj4);
 
         // ST-kNN buffers
-        uint32_t hb = 16384u;
-        while (hb < std::max(f, e) && hb < 131072u) hb <<= 1u;
+        const uint32_t hb = fcd_core_choose_hash_buckets(f, e);
         hashBuckets = hb;
 
         d_faceHashCount = allocZeroDevice<uint32_t>(hb);
@@ -249,97 +219,55 @@ public:
         // [0] CFL refresh flag, [1] step of the last hash build, [2] that build's 1/cell (bits).
         d_stDoHashFlag  = allocZeroDevice<uint32_t>(4);
 
-        // BVH8 layout + component-aware spatial-median ordering
+        // BVH8 layout + component-aware spatial-median ordering (shared C++17 core)
         uint32_t fTotalNodes = 1u, eTotalNodes = 1u;
-        buildBvh8Layout(f, v, maxVtPairs, config.query_radius, bvh8FaceU, fTotalNodes);
-        buildBvh8Layout(e, v, maxEePairs, config.query_radius, bvh8EdgeU, eTotalNodes);
+        fcd_core_build_bvh8_layout(f, v, maxVtPairs, config.query_radius, &bvh8FaceU, &fTotalNodes);
+        fcd_core_build_bvh8_layout(e, v, maxEePairs, config.query_radius, &bvh8EdgeU, &eTotalNodes);
 
-        std::vector<Vec3f> vertCentroids(v);
-        for (uint32_t i = 0; i < v; ++i) {
-            vertCentroids[i] = { mesh.restPositions[i * 3 + 0], mesh.restPositions[i * 3 + 1], mesh.restPositions[i * 3 + 2] };
-        }
-        std::vector<Vec3f> faceCentroids(f);
-        std::vector<uint32_t> faceComps(f);
-        for (uint32_t i = 0; i < f; ++i) {
-            const uint32_t a = mesh.faces[i * 3 + 0], b = mesh.faces[i * 3 + 1], c = mesh.faces[i * 3 + 2];
-            faceCentroids[i] = {
-                (vertCentroids[a].x + vertCentroids[b].x + vertCentroids[c].x) * (1.0f / 3.0f),
-                (vertCentroids[a].y + vertCentroids[b].y + vertCentroids[c].y) * (1.0f / 3.0f),
-                (vertCentroids[a].z + vertCentroids[b].z + vertCentroids[c].z) * (1.0f / 3.0f)
-            };
-            faceComps[i] = mesh.compIds[a];
-        }
-        std::vector<Vec3f> edgeCentroids(e);
-        std::vector<uint32_t> edgeComps(e);
-        for (uint32_t i = 0; i < e; ++i) {
-            const uint32_t a = mesh.edges[i * 2 + 0], b = mesh.edges[i * 2 + 1];
-            edgeCentroids[i] = {
-                (vertCentroids[a].x + vertCentroids[b].x) * 0.5f,
-                (vertCentroids[a].y + vertCentroids[b].y) * 0.5f,
-                (vertCentroids[a].z + vertCentroids[b].z) * 0.5f
-            };
-            edgeComps[i] = mesh.compIds[a];
-        }
-
-        const auto faceOrder = CollisionMesh::buildBvh8Order(faceCentroids, faceComps, static_cast<int>(bvh8FaceU.numLevels));
-        std::vector<uint4> faceVerts(f);
-        for (uint32_t k = 0; k < f; ++k) {
-            const uint32_t fid = faceOrder[k];
-            faceVerts[k] = make_uint4(mesh.faces[fid * 3 + 0], mesh.faces[fid * 3 + 1], mesh.faces[fid * 3 + 2], fid);
-        }
-        const auto edgeOrder = CollisionMesh::buildBvh8Order(edgeCentroids, edgeComps, static_cast<int>(bvh8EdgeU.numLevels));
-        // Append two uint4s per leaf storing the 8 original edge IDs (0-padded; 0 can never own > origE).
         const uint32_t idVectors = 2u * bvh8EdgeU.levelCount[0];
+        const uint32_t childMaxCount = fcd_core_bvh8_edge_child_max_count(&bvh8EdgeU);
+        std::vector<uint32_t> faceVertsRaw(static_cast<size_t>(f) * 4u);
+        std::vector<uint32_t> edgeVertsRaw(static_cast<size_t>(e) * 4u);
+        std::vector<uint32_t> vertOrder(v);
+        std::vector<uint32_t> edgeLeafIdsRaw(static_cast<size_t>(idVectors) * 4u, 0u);
+        std::vector<uint32_t> edgeChildMaxRaw(std::max<size_t>(4u, childMaxCount), 0u);
+        fcd_core_build_bvh8_geometry_raw(
+            mesh.restPositions.data(), v,
+            mesh.faces.data(), f,
+            mesh.edges.data(), e,
+            mesh.compIds.data(),
+            bvh8FaceU.numLevels, bvh8EdgeU.numLevels,
+            faceVertsRaw.data(), edgeVertsRaw.data(), vertOrder.data(),
+            edgeLeafIdsRaw.data(), edgeChildMaxRaw.data()
+        );
+        std::vector<uint4> faceVerts(f);
+        for (uint32_t k = 0u; k < f; ++k) {
+            const size_t base = static_cast<size_t>(k) * 4u;
+            faceVerts[k] = make_uint4(faceVertsRaw[base + 0u], faceVertsRaw[base + 1u], faceVertsRaw[base + 2u], faceVertsRaw[base + 3u]);
+        }
         std::vector<uint4> edgeVerts(static_cast<size_t>(e) + idVectors, make_uint4(0u, 0u, 0u, 0u));
-        std::vector<uint32_t> slotForEdge(e);
-        for (uint32_t k = 0; k < e; ++k) {
-            const uint32_t eid = edgeOrder[k];
-            slotForEdge[eid] = k;
-            edgeVerts[k] = make_uint4(mesh.edges[eid * 2 + 0], mesh.edges[eid * 2 + 1], eid, 0u);
-            uint4& idVec = edgeVerts[static_cast<size_t>(e) + (k >> 2u)];
-            switch (k & 3u) {
-                case 0u: idVec.x = eid; break;
-                case 1u: idVec.y = eid; break;
-                case 2u: idVec.z = eid; break;
-                default: idVec.w = eid; break;
-            }
+        for (uint32_t k = 0u; k < e; ++k) {
+            const size_t base = static_cast<size_t>(k) * 4u;
+            edgeVerts[k] = make_uint4(edgeVertsRaw[base + 0u], edgeVertsRaw[base + 1u], edgeVertsRaw[base + 2u], edgeVertsRaw[base + 3u]);
         }
-        // Earliest BVH slot containing a higher mesh edge ID (same layout as Metal).
-        uint32_t firstCandidate = e;
-        for (auto it = slotForEdge.rbegin(); it != slotForEdge.rend(); ++it) {
-            const uint32_t slot = *it;
-            edgeVerts[slot].w = firstCandidate;
-            firstCandidate = std::min(firstCandidate, slot);
+        for (uint32_t k = 0u; k < idVectors; ++k) {
+            const size_t base = static_cast<size_t>(k) * 4u;
+            edgeVerts[static_cast<size_t>(e) + k] = make_uint4(
+                edgeLeafIdsRaw[base + 0u], edgeLeafIdsRaw[base + 1u],
+                edgeLeafIdsRaw[base + 2u], edgeLeafIdsRaw[base + 3u]
+            );
         }
-        // Per-internal-node max original edge ID for each of its 8 children (PR #41 parity with Metal).
-        std::vector<uint32_t> childMaxFlat;
-        {
-            std::vector<uint32_t> curMax(edgeOrder.begin(), edgeOrder.end());
-            for (uint32_t lvl = 1u; lvl < bvh8EdgeU.numLevels; ++lvl) {
-                std::vector<uint32_t> nextMax(bvh8EdgeU.levelCount[lvl - 1u], 0u);
-                for (size_t slot = 0; slot < curMax.size(); ++slot) {
-                    const size_t parent = slot >> 3u;
-                    if (curMax[slot] > nextMax[parent]) nextMax[parent] = curMax[slot];
-                }
-                childMaxFlat.insert(childMaxFlat.end(), nextMax.begin(), nextMax.end());
-                const size_t pad = static_cast<size_t>(8u) * bvh8EdgeU.levelCount[lvl] - nextMax.size();
-                childMaxFlat.insert(childMaxFlat.end(), pad, 0u);
-                curMax.swap(nextMax);
-            }
-        }
-        const size_t childMaxVecs = std::max<size_t>(1u, (childMaxFlat.size() + 3u) / 4u);
+        const size_t childMaxVecs = std::max<size_t>(1u, (childMaxCount + 3u) / 4u);
         std::vector<uint4> edgeChildMaxIDs(childMaxVecs, make_uint4(0u, 0u, 0u, 0u));
-        for (size_t i = 0; i < childMaxFlat.size(); ++i) {
-            uint4& v4 = edgeChildMaxIDs[i >> 2u];
-            switch (i & 3u) {
-                case 0u: v4.x = childMaxFlat[i]; break;
-                case 1u: v4.y = childMaxFlat[i]; break;
-                case 2u: v4.z = childMaxFlat[i]; break;
-                default: v4.w = childMaxFlat[i]; break;
-            }
+        for (size_t k = 0u; k < childMaxVecs; ++k) {
+            const size_t base = k * 4u;
+            edgeChildMaxIDs[k] = make_uint4(
+                (base + 0u < edgeChildMaxRaw.size()) ? edgeChildMaxRaw[base + 0u] : 0u,
+                (base + 1u < edgeChildMaxRaw.size()) ? edgeChildMaxRaw[base + 1u] : 0u,
+                (base + 2u < edgeChildMaxRaw.size()) ? edgeChildMaxRaw[base + 2u] : 0u,
+                (base + 3u < edgeChildMaxRaw.size()) ? edgeChildMaxRaw[base + 3u] : 0u
+            );
         }
-        const int vOrderLevels = std::max(1, static_cast<int>(std::ceil(std::log(static_cast<double>(std::max<uint32_t>(1u, (v + 7u) / 8u))) / std::log(8.0))) + 1);
-        const auto vertOrder = CollisionMesh::buildBvh8Order(vertCentroids, mesh.compIds, vOrderLevels);
 
         d_bvh8FaceVerts = uploadDevice(faceVerts);
         d_bvh8EdgeVerts = uploadDevice(edgeVerts);
@@ -355,10 +283,9 @@ public:
         d_bvh8PrevEe    = allocZeroDevice<uint32_t>(std::max<size_t>(1u, static_cast<size_t>(e) * bvhTopK));
         d_bvh8SweptRanges = allocZeroDevice<uint2>(std::max<size_t>(1u, static_cast<size_t>(v) + e));
 
-        const uint32_t fScratchA = std::max<uint32_t>(1u, (f + 511u) / 512u);
-        const uint32_t fScratchB = std::max<uint32_t>(1u, (fScratchA + 511u) / 512u);
-        const uint32_t eScratchA = std::max<uint32_t>(1u, (e + 511u) / 512u);
-        const uint32_t eScratchB = std::max<uint32_t>(1u, (eScratchA + 511u) / 512u);
+        uint32_t fScratchA = 1u, fScratchB = 1u, eScratchA = 1u, eScratchB = 1u;
+        fcd_core_bvh8_scratch_counts(f, &fScratchA, &fScratchB);
+        fcd_core_bvh8_scratch_counts(e, &eScratchA, &eScratchB);
         d_bvh8FaceScratchA = allocZeroDevice<BvhBounds>(fScratchA);
         d_bvh8FaceScratchB = allocZeroDevice<BvhBounds>(fScratchB);
         d_bvh8EdgeScratchA = allocZeroDevice<BvhBounds>(eScratchA);
@@ -535,34 +462,19 @@ public:
         if (config.backend == FCD_BACKEND_BVH8) {
             const uint32_t stride = std::max<uint32_t>(1u, config.bvh_stride);
             const uint32_t step = stepCounter;
-            const bool doBvh = (step % stride) == 0u;
-            ++stepCounter;
-            if (!doBvh) return 0;
-
-            // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
-            // After a detour through another backend its saved positions are many steps old,
-            // so this detection starts cold like the first one.
-            if (bvhDetectCount > 0u && step - lastBvhDetectStep != stride) {
+            if ((step % stride) == 0u && bvhDetectCount > 0u && step - lastBvhDetectStep != stride) {
                 bvhDetectCount = 0u;
             }
+            uint32_t bvhPingIdx = 0u;
+            if (!fcd_core_prepare_bvh8_step(
+                    &stepCounter, &bvhDetectCount, config.bvh_stride, qR, maxVt, maxEe,
+                    &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, nullptr)) {
+                return 0;
+            }
             lastBvhDetectStep = step;
-
-            const uint32_t curBvhDetect = bvhDetectCount++;
-            const bool bvhPing = (curBvhDetect & 1u) == 0u;
+            const bool bvhPing = (bvhPingIdx == 0u);
             float4* curPos4 = bvhPing ? d_bvh8Pos4A : d_bvh8Pos4B;
             const float4* prevPos4 = bvhPing ? d_bvh8Pos4B : d_bvh8Pos4A;
-            const float predictScale = (stride > 1u && curBvhDetect > 0u)
-                ? (0.5f * static_cast<float>(stride - 1u) / static_cast<float>(stride))
-                : 0.0f;
-
-            bvh8FaceU.queryRadius = qR;
-            bvh8FaceU.queryRadiusSq = qR * qR;
-            bvh8FaceU.predictScale = predictScale;
-            bvh8FaceU.maxPairs = maxVt;
-            bvh8EdgeU.queryRadius = qR;
-            bvh8EdgeU.queryRadiusSq = qR * qR;
-            bvh8EdgeU.predictScale = predictScale;
-            bvh8EdgeU.maxPairs = maxEe;
 
             const cudaError_t err = launchBvh8(
                 bvh8FaceU, bvh8EdgeU, bvhTopK,
@@ -627,27 +539,17 @@ public:
         }
 
         // ST-kNN backend
-        const uint32_t curDetect = stepCounter++;
-        const uint32_t doHash = (config.hash_stride == 0u || (curDetect % config.hash_stride) != 0u)
-            ? 0u
-            : (config.hash_stride > 1u ? 2u : 1u);
-        const bool cflCheck = (doHash == 0u) && (config.hash_stride > 1u) && (curDetect > 0u);
-
         StCudaParams stU{};
-        stU.vertexCount = mesh.vertexCount;
-        stU.faceCount   = mesh.faceCount;
-        stU.edgeCount   = mesh.edgeCount;
-        stU.maxVtPairs  = maxVt;
-        stU.maxEePairs  = maxEe;
-        stU.hashBuckets = hashBuckets;
-        stU.hashMask    = hashBuckets - 1u;
-        stU.detectCount = curDetect;
-        stU.edgeProbePhase = curDetect;
-        stU.queryRadius = qR;
-        stU.invHashCell = 1.0f / fmaxf(qR * 0.75f + mesh.avgEdgeLen * 0.65f, mesh.avgEdgeLen);
-        stU.doHash      = doHash;
-
-        const bool ping = (curDetect & 1u) == 0u;
+        uint32_t pingIdx = 0u;
+        int32_t cflCheckInt = 0;
+        fcd_core_prepare_st_step(
+            &stepCounter, config.hash_stride,
+            mesh.vertexCount, mesh.faceCount, mesh.edgeCount, hashBuckets,
+            qR, mesh.avgEdgeLen, maxVt, maxEe,
+            &stU, &pingIdx, &cflCheckInt
+        );
+        const bool cflCheck = (cflCheckInt != 0);
+        const bool ping = (pingIdx == 0u);
         const uint32_t* vtIn     = ping ? d_vtCandA : d_vtCandB;
         uint32_t*       vtOut    = ping ? d_vtCandB : d_vtCandA;
         const uint32_t* eeIn     = ping ? d_eeCandA : d_eeCandB;
@@ -683,7 +585,7 @@ public:
     ) {
         const size_t posBytes = static_cast<size_t>(mesh.vertexCount) * 3u * sizeof(float);
         const bool willSkip = (config.backend == FCD_BACKEND_BVH8)
-                           && ((stepCounter % std::max<uint32_t>(1u, config.bvh_stride)) != 0u);
+                           && (fcd_core_will_skip_bvh8_step(stepCounter, config.bvh_stride) != 0);
 
         double gpuMs = 0.0;
         if (!willSkip) {
@@ -748,7 +650,7 @@ extern "C" {
 FCD_API void fcd_default_config(FcdBackend backend, float query_radius, FcdConfig* out_config) {
     if (!out_config) return;
     out_config->backend = backend;
-    out_config->query_radius = (query_radius > 0.0f) ? query_radius : 0.0075f;
+    out_config->query_radius = fcd_core_resolve_query_radius(query_radius);
     out_config->max_vt_pairs = 0u;
     out_config->max_ee_pairs = 0u;
     out_config->hash_stride = 2u;

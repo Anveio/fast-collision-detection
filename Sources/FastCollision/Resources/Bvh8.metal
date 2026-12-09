@@ -1,7 +1,9 @@
 #include <metal_stdlib>
 using namespace metal;
 
-constant float BVH_CREASE_R2 = 0.0024f * 0.0024f;
+#include "fcd_gpu_common.h"
+
+constant float BVH_CREASE_R2 = FCD_LOCAL_CREASE_R2;
 
 // 3-Level Morton-Ordered GPU Cluster BVH Baseline (matching NeDO / LBVH architecture)
 // Level 0: Root clusters (each covers up to 64 primitives)
@@ -43,58 +45,15 @@ inline bool bvhIsAdj8(device const uint4* adj8, uint v, uint target) {
 }
 
 inline float bvhBoxDistSq(float3 loA, float3 hiA, float3 loB, float3 hiB) {
-    float3 gap = max(max(loA - hiB, loB - hiA), float3(0.0f));
-    return dot(gap, gap);
+    return fcd_box_dist_sq(loA, hiA, loB, hiB);
 }
 
 inline float bvhPointBoxDistSq(float3 p, float3 lo, float3 hi) {
-    float3 gap = max(max(lo - p, p - hi), float3(0.0f));
-    return dot(gap, gap);
-}
-
-// Coincident corners reduce a face to one segment (or a point).
-inline bool collapsedTriDistSq(float3 a, float3 b, float3 c, float3 p, thread float& distSq) {
-    bool abCollapsed = all(a == b);
-    if (!abCollapsed && !all(a == c) && !all(b == c)) return false;
-
-    float3 edge = abCollapsed ? c - a : b - a;
-    float3 ap = p - a;
-    float lenSq = dot(edge, edge);
-    float t = lenSq > 0.0f ? saturate(dot(ap, edge) / lenSq) : 0.0f;
-    float3 diff = ap - t * edge;
-    distSq = dot(diff, diff);
-    return true;
+    return fcd_point_box_dist_sq(p, lo, hi);
 }
 
 inline float bvhTriDistSq(float3 a, float3 b, float3 c, float3 p) {
-    float collapsedD2;
-    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
-
-    float3 ab = b - a, ac = c - a, ap = p - a;
-    float d1 = dot(ab, ap), d2 = dot(ac, ap);
-    if (d1 <= 0.0f && d2 <= 0.0f) return length_squared(p - a);
-    float3 bp = p - b;
-    float d3 = dot(ab, bp), d4 = dot(ac, bp);
-    if (d3 >= 0.0f && d4 <= d3) return length_squared(p - b);
-    float vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-        return length_squared(p - (a + (d1 / (d1 - d3)) * ab));
-    }
-    float3 cp = p - c;
-    float d5 = dot(ab, cp), d6 = dot(ac, cp);
-    if (d6 >= 0.0f && d5 <= d6) return length_squared(p - c);
-    float vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-        return length_squared(p - (a + (d2 / (d2 - d6)) * ac));
-    }
-    float va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return length_squared(p - (b + w * (c - b)));
-    }
-    float denom = 1.0f / (va + vb + vc);
-    float3 cpPt = a + ab * (vb * denom) + ac * (vc * denom);
-    return length_squared(p - cpPt);
+    return fcd_tri_dist_sq(a, b, c, p);
 }
 
 inline float bvhEdgeDistSq(float3 p1, float3 q1, float3 p2, float3 q2, float _unusedEps) {
@@ -674,12 +633,7 @@ kernel void bvh_query_body(
 // Conservative FP16 Bvh4Node (48 bytes = 2x less bandwidth!) + Direct-Descent + SIMD-Coalesced Emit
 // =================================================================================================
 
-struct Bvh4BothUpperParams {
-    uint startLevel;
-    uint faceInCount;
-    uint edgeInCount;
-    uint faceTgCount;
-};
+typedef FcdBvh8UpperParams Bvh4BothUpperParams;
 
 inline half4 bvh4RoundDownHalf4(float4 v) {
     half4 h = half4(v);
@@ -696,65 +650,11 @@ inline half4 bvh4RoundUpHalf4(float4 v) {
 }
 
 inline float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
-    float collapsedD2;
-    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) return collapsedD2;
-
-    float3 ap = p - a;
-    float3 ab = b - a, ac = c - a;
-    float3 n = cross(ab, ac);
-    float dPlane = dot(ap, n);
-    float nn = dot(n, n);
-    if (dPlane * dPlane > r2 * nn) return 1.0e20f;
-
-    float d1 = dot(ab, ap), d2 = dot(ac, ap);
-    if (d1 <= 0.0f && d2 <= 0.0f) return dot(ap, ap);
-    float3 bp = p - b;
-    float d3 = dot(ab, bp), d4 = dot(ac, bp);
-    if (d3 >= 0.0f && d4 <= d3) return dot(bp, bp);
-    float vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-        float3 diff = ap - (d1 / (d1 - d3)) * ab;
-        return dot(diff, diff);
-    }
-    float3 cp = p - c;
-    float d5 = dot(ab, cp), d6 = dot(ac, cp);
-    if (d6 >= 0.0f && d5 <= d6) return dot(cp, cp);
-    float vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-        float3 diff = ap - (d2 / (d2 - d6)) * ac;
-        return dot(diff, diff);
-    }
-    float va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        float3 diff = bp - w * (c - b);
-        return dot(diff, diff);
-    }
-    return (nn > 0.0f) ? (dPlane * dPlane / nn) : bvhTriDistSq(a, b, c, p);
+    return fcd_tri_dist_sq_bounded(a, b, c, p, r2);
 }
 
 inline float bvhEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, float3 p2, float3 q2) {
-    float3 r = p1 - p2;
-    float3 d2 = q2 - p2;
-    float e = dot(d2, d2);
-    float b = dot(d1, d2);
-    float c = dot(d1, r);
-    float f = dot(d2, r);
-    float denom = fma(a, e, -(b * b));
-    float s = (denom > 1.0e-12f * a * e) ? clamp(fma(b, f, -(c * e)) / denom, 0.0f, 1.0f) : 0.0f;
-    float tNum = fma(b, s, f);
-    float t;
-    if (tNum <= 0.0f) {
-        t = 0.0f;
-        s = clamp(-c * invA, 0.0f, 1.0f);
-    } else if (tNum >= e) {
-        t = 1.0f;
-        s = clamp((b - c) * invA, 0.0f, 1.0f);
-    } else {
-        t = tNum / e;
-    }
-    float3 diff = fma(d1, s, r) - d2 * t;
-    return dot(diff, diff);
+    return fcd_edge_dist_sq_bvh(p1, d1, a, invA, p2, q2);
 }
 
 inline half3 bvh4RoundDownHalf3(float3 v) {
@@ -784,13 +684,9 @@ inline half3 bvh4RoundUpHalf3(float3 v) {
 
 inline uint bvh8WorstIdx(thread const float* d) {
 #if BVH8_TOP_K == 4
-    uint w0 = (d[1] > d[0]) ? 1u : 0u;
-    uint w1 = (d[3] > d[2]) ? 3u : 2u;
-    return (d[w1] > d[w0]) ? w1 : w0;
+    return fcd_bvh8_worst_idx_4(d);
 #else
-    uint w = 0u;
-    for (uint i = 1u; i < BVH8_TOP_K; i++) { w = (d[i] > d[w]) ? i : w; }
-    return w;
+    return fcd_bvh8_worst_idx_k(d, BVH8_TOP_K);
 #endif
 }
 
@@ -811,17 +707,7 @@ struct Bvh8WideChildren {
 
 static_assert(sizeof(Bvh8Node) == 96 && sizeof(Bvh8WideChildren) == 192, "BVH8 node buffer layout");
 
-struct Bvh8Params {
-    uint vertexCount;
-    uint primCount;
-    uint numLevels;
-    uint maxPairs;
-    float queryRadius;
-    float queryRadiusSq;
-    float predictScale;
-    uint levelOffset[8];
-    uint levelCount[8];
-};
+typedef FcdBvh8Params Bvh8Params;
 
 struct Bvh8CflIndirectParams {
     uint bottomTg;
@@ -900,8 +786,8 @@ kernel void bvh8_refit_both_bottom(
     device const uint4* edgeVertsOrdered [[buffer(4)]],
     device Bvh8Node* faceNodes [[buffer(5)]],
     device Bvh8Node* edgeNodes [[buffer(6)]],
-    device BvhBounds* faceScratchOut [[buffer(7)]],
-    device BvhBounds* edgeScratchOut [[buffer(8)]],
+    device FcdBvhBounds* faceScratchOut [[buffer(7)]],
+    device FcdBvhBounds* edgeScratchOut [[buffer(8)]],
     device float4* pos4Out [[buffer(9)]],
     device atomic_uint* pairCounts [[buffer(10)]],
     device const float4* prevPos4 [[buffer(11)]],
@@ -958,7 +844,7 @@ kernel void bvh8_refit_both_bottom(
     constant Bvh8Params& u = isFace ? faceU : edgeU;
     device Bvh8Node* nodes = isFace ? faceNodes : edgeNodes;
     device Bvh8WideChildren* wide = reinterpret_cast<device Bvh8WideChildren*>(nodes + bvh8NodeCount(u));
-    device BvhBounds* scratchOut = isFace ? faceScratchOut : edgeScratchOut;
+    device FcdBvhBounds* scratchOut = isFace ? faceScratchOut : edgeScratchOut;
 
     device float4* edgeFrame = reinterpret_cast<device float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
     float3 reference = isFace ? float3(0.0f) : bvhReadV3(pos, 0u);
@@ -1031,8 +917,8 @@ kernel void bvh8_refit_both_bottom(
             float3 rLo, rHi;
             uint node = u.levelOffset[2] + localTg;
             bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l1Lo, l1Hi, 0u, rLo, rHi, origin, localNodes ? localNodes + node : nullptr);
-            scratchOut[localTg].lo = rLo;
-            scratchOut[localTg].hi = rHi;
+            scratchOut[localTg].loX = rLo.x; scratchOut[localTg].loY = rLo.y; scratchOut[localTg].loZ = rLo.z;
+            scratchOut[localTg].hiX = rHi.x; scratchOut[localTg].hiY = rHi.y; scratchOut[localTg].hiZ = rHi.z;
         }
     }
 }
@@ -1042,12 +928,12 @@ kernel void bvh8_refit_both_upper(
     constant Bvh8Params& faceU [[buffer(0)]],
     constant Bvh8Params& edgeU [[buffer(1)]],
     constant Bvh4BothUpperParams& up [[buffer(2)]],
-    device const BvhBounds* faceScratchIn [[buffer(3)]],
-    device const BvhBounds* edgeScratchIn [[buffer(4)]],
+    device const FcdBvhBounds* faceScratchIn [[buffer(3)]],
+    device const FcdBvhBounds* edgeScratchIn [[buffer(4)]],
     device Bvh8Node* faceNodes [[buffer(5)]],
     device Bvh8Node* edgeNodes [[buffer(6)]],
-    device BvhBounds* faceScratchOut [[buffer(7)]],
-    device BvhBounds* edgeScratchOut [[buffer(8)]],
+    device FcdBvhBounds* faceScratchOut [[buffer(7)]],
+    device FcdBvhBounds* edgeScratchOut [[buffer(8)]],
     uint tgId [[threadgroup_position_in_grid]],
     uint lid [[thread_index_in_threadgroup]]
 ) {
@@ -1055,10 +941,10 @@ kernel void bvh8_refit_both_upper(
     uint localTg = isFace ? tgId : (tgId - up.faceTgCount);
     uint inCount = isFace ? up.faceInCount : up.edgeInCount;
     constant Bvh8Params& u = isFace ? faceU : edgeU;
-    device const BvhBounds* scratchIn = isFace ? faceScratchIn : edgeScratchIn;
+    device const FcdBvhBounds* scratchIn = isFace ? faceScratchIn : edgeScratchIn;
     device Bvh8Node* nodes = isFace ? faceNodes : edgeNodes;
     device Bvh8WideChildren* wide = reinterpret_cast<device Bvh8WideChildren*>(nodes + bvh8NodeCount(u));
-    device BvhBounds* scratchOut = isFace ? faceScratchOut : edgeScratchOut;
+    device FcdBvhBounds* scratchOut = isFace ? faceScratchOut : edgeScratchOut;
 
     threadgroup packed_float3 sLo[512];
     threadgroup packed_float3 sHi[512];
@@ -1073,9 +959,9 @@ kernel void bvh8_refit_both_upper(
     uint idx = localTg * 512u + lid;
     float3 lo(100.0f), hi(-100.0f);
     if (idx < inCount) {
-        BvhBounds b = scratchIn[idx];
-        lo = float3(b.lo);
-        hi = float3(b.hi);
+        FcdBvhBounds b = scratchIn[idx];
+        lo = float3(b.loX, b.loY, b.loZ);
+        hi = float3(b.hiX, b.hiY, b.hiZ);
     }
     sLo[lid] = lo;
     sHi[lid] = hi;
@@ -1113,8 +999,8 @@ kernel void bvh8_refit_both_upper(
             float3 rLo, rHi;
             uint node = u.levelOffset[lvl2] + localTg;
             bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l1Lo, l1Hi, 0u, rLo, rHi, origin, localNodes ? localNodes + node : nullptr);
-            scratchOut[localTg].lo = rLo;
-            scratchOut[localTg].hi = rHi;
+            scratchOut[localTg].loX = rLo.x; scratchOut[localTg].loY = rLo.y; scratchOut[localTg].loZ = rLo.z;
+            scratchOut[localTg].hiX = rHi.x; scratchOut[localTg].hiY = rHi.y; scratchOut[localTg].hiZ = rHi.z;
         }
     }
 }
@@ -1269,7 +1155,7 @@ inline void bvh8QueryBoth(
         float r2 = faceU.queryRadiusSq;
         half3 loH = bvh4RoundDownHalf3(p);
         half3 hiH = bvh4RoundUpHalf3(p);
-        half r2H = half(r2 * 1.005f + 1.0e-6f);
+        half r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
 
         Bvh8WideQuery wideQuery = bvh8WideQuery(p, p, faceU.queryRadius);
         uint curLvl = faceU.numLevels - 1u;
@@ -1310,7 +1196,7 @@ inline void bvh8QueryBoth(
                 if (r2 == 0.0f) {
                     hasNode = false;
                 } else {
-                    r2H = half(r2 * 1.005f + 1.0e-6f);
+                    r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                     if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
                 }
             }
@@ -1350,7 +1236,7 @@ inline void bvh8QueryBoth(
                                 if (topCnt == TOP_K) {
                                     worstIdx = bvh8WorstIdx(topD2);
                                     r2 = topD2[worstIdx];
-                                    r2H = half(r2 * 1.005f + 1.0e-6f);
+                                    r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                                     if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
                                 }
                             } else {
@@ -1359,7 +1245,7 @@ inline void bvh8QueryBoth(
                                 topD2[worstIdx] = d2;
                                 worstIdx = bvh8WorstIdx(topD2);
                                 r2 = topD2[worstIdx];
-                                r2H = half(r2 * 1.005f + 1.0e-6f);
+                                r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                                 if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
                             }
                         }
@@ -1444,7 +1330,7 @@ inline void bvh8QueryBoth(
         half3 loH = localEdges ? bvh4RoundDownHalf3(min(p0, p1) - origin) : worldLo;
         half3 hiH = localEdges ? bvh4RoundUpHalf3(max(p0, p1) - origin) : worldHi;
         float r2 = edgeU.queryRadiusSq;
-        half r2H = half(r2 * 1.005f + 1.0e-6f);
+        half r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
 
         Bvh8WideQuery wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), edgeU.queryRadius);
         uint curLvl = edgeU.numLevels - 1u;
@@ -1492,7 +1378,7 @@ inline void bvh8QueryBoth(
                 if (r2 == 0.0f) {
                     hasNode = false;
                 } else {
-                    r2H = half(r2 * 1.005f + 1.0e-6f);
+                    r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                     if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
                 }
             }
@@ -1543,7 +1429,7 @@ inline void bvh8QueryBoth(
                                 if (topCnt == TOP_K) {
                                     worstIdx = bvh8WorstIdx(topD2);
                                     r2 = topD2[worstIdx];
-                                    r2H = half(r2 * 1.005f + 1.0e-6f);
+                                    r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                                     if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
                                 }
                             } else {
@@ -1552,7 +1438,7 @@ inline void bvh8QueryBoth(
                                 topD2[worstIdx] = d2;
                                 worstIdx = bvh8WorstIdx(topD2);
                                 r2 = topD2[worstIdx];
-                                r2H = half(r2 * 1.005f + 1.0e-6f);
+                                r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
                                 if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
                             }
                         }
