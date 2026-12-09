@@ -43,6 +43,12 @@ struct CollisionMesh {
         bool useExplicitEdges = false
     );
 
+    /// Fill `vertFace2` and `edgeAdj8` from the rest geometry, independent of how the caller numbered
+    /// vertices, faces and edges. `buildEdgeAdj8` reads `faceEdges`; pass whether the edge list came
+    /// from the caller (and may repeat an edge).
+    void buildVertFace2();
+    void buildEdgeAdj8(bool edgesMayRepeat);
+
     /// Build component-aware spatial-median 8-way BVH8 primitive ordering.
     static std::vector<uint32_t> buildBvh8Order(
         const std::vector<Vec3f>& centroids,
