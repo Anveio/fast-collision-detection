@@ -212,13 +212,15 @@ def ms_warp_build_tri_meshlet_boxes_kernel(
         hi = wp.max(a, wp.max(b, c))
         tri_lo[slot] = lo
         tri_hi[slot] = hi
-    t_lo = wp.tile(lo)
-    t_hi = wp.tile(hi)
-    m_lo = wp.tile_min(t_lo)
-    m_hi = wp.tile_max(t_hi)
+    t_lo_x = wp.tile_min(wp.tile(lo[0]))
+    t_lo_y = wp.tile_min(wp.tile(lo[1]))
+    t_lo_z = wp.tile_min(wp.tile(lo[2]))
+    t_hi_x = wp.tile_max(wp.tile(hi[0]))
+    t_hi_y = wp.tile_max(wp.tile(hi[1]))
+    t_hi_z = wp.tile_max(wp.tile(hi[2]))
     if lane == 0:
-        meshlet_lo[m] = wp.tile_extract(m_lo, 0)
-        meshlet_hi[m] = wp.tile_extract(m_hi, 0)
+        meshlet_lo[m] = wp.vec3(wp.tile_extract(t_lo_x, 0), wp.tile_extract(t_lo_y, 0), wp.tile_extract(t_lo_z, 0))
+        meshlet_hi[m] = wp.vec3(wp.tile_extract(t_hi_x, 0), wp.tile_extract(t_hi_y, 0), wp.tile_extract(t_hi_z, 0))
 
 
 @wp.kernel
@@ -243,13 +245,15 @@ def ms_warp_build_super_boxes_kernel(
     if m < meshlet_count:
         lo = meshlet_lo[m]
         hi = meshlet_hi[m]
-    t_lo = wp.tile(lo)
-    t_hi = wp.tile(hi)
-    s_lo = wp.tile_min(t_lo)
-    s_hi = wp.tile_max(t_hi)
+    t_lo_x = wp.tile_min(wp.tile(lo[0]))
+    t_lo_y = wp.tile_min(wp.tile(lo[1]))
+    t_lo_z = wp.tile_min(wp.tile(lo[2]))
+    t_hi_x = wp.tile_max(wp.tile(hi[0]))
+    t_hi_y = wp.tile_max(wp.tile(hi[1]))
+    t_hi_z = wp.tile_max(wp.tile(hi[2]))
     if lane == 0:
-        super_lo[sb] = wp.tile_extract(s_lo, 0)
-        super_hi[sb] = wp.tile_extract(s_hi, 0)
+        super_lo[sb] = wp.vec3(wp.tile_extract(t_lo_x, 0), wp.tile_extract(t_lo_y, 0), wp.tile_extract(t_lo_z, 0))
+        super_hi[sb] = wp.vec3(wp.tile_extract(t_hi_x, 0), wp.tile_extract(t_hi_y, 0), wp.tile_extract(t_hi_z, 0))
 
 
 @wp.kernel
@@ -324,10 +328,20 @@ def ms_warp_query_vt_kernel(
                     if nf >= 0:
                         ids, dists = ms_eval_tri(u0, u1, is_virt, p, ring0, ring1, nf, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
 
-    # Warp-cooperative cluster AABB via wp.tile_min / wp.tile_max
-    t_p = wp.tile(p)
-    q_lo = wp.tile_extract(wp.tile_min(t_p), 0)
-    q_hi = wp.tile_extract(wp.tile_max(t_p), 0)
+    # Warp-cooperative cluster AABB via component-wise wp.tile_min / wp.tile_max
+    t_px = wp.tile(p[0])
+    t_py = wp.tile(p[1])
+    t_pz = wp.tile(p[2])
+    q_lo = wp.vec3(
+        wp.tile_extract(wp.tile_min(t_px), 0),
+        wp.tile_extract(wp.tile_min(t_py), 0),
+        wp.tile_extract(wp.tile_min(t_pz), 0),
+    )
+    q_hi = wp.vec3(
+        wp.tile_extract(wp.tile_max(t_px), 0),
+        wp.tile_extract(wp.tile_max(t_py), 0),
+        wp.tile_extract(wp.tile_max(t_pz), 0),
+    )
     t_w = wp.tile(wp.where(active, dists[3], 0.0))
     sg_worst = wp.tile_extract(wp.tile_max(t_w), 0)
 

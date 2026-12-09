@@ -19,8 +19,14 @@ from warp_benchmark import CudaBaseline, ReferenceSuite, pair_keys
 
 def cpu_state():
     """Record the container quota and throttling counters."""
-    group = Path("/sys/fs/cgroup") / Path("/proc/self/cgroup").read_text().strip().split("::")[-1].lstrip("/")
-    return {name: (group / name).read_text().strip() for name in ("cpu.max", "cpu.stat")}
+    try:
+        rel = Path("/proc/self/cgroup").read_text().strip().split("::")[-1].lstrip("/")
+        group = Path("/sys/fs/cgroup") / rel
+        if not (group / "cpu.max").exists():
+            group = Path("/sys/fs/cgroup")
+        return {name: (group / name).read_text().strip() for name in ("cpu.max", "cpu.stat") if (group / name).exists()}
+    except OSError:
+        return {}
 
 
 def time_detector(detector, frames, repeats):
