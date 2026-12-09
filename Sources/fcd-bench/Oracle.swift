@@ -140,15 +140,10 @@ enum ExactCpuOracle {
         (Int64(x & 0x1FFFFF) << 42) | (Int64(y & 0x1FFFFF) << 21) | Int64(z & 0x1FFFFF)
     }
 
+    /// Whether v and target share a mesh edge. Uses every neighbour: mesh.vertAdj8 keeps only the first 8.
     @inline(__always)
-    static func is1Ring(_ adj8: [UInt32], _ v: Int, _ target: UInt32) -> Bool {
-        let base = v * 8
-        for k in 0..<8 {
-            let nb = adj8[base + k]
-            if nb == UInt32.max { return false }
-            if nb == target { return true }
-        }
-        return false
+    static func is1Ring(_ ring: [[UInt32]], _ v: Int, _ target: UInt32) -> Bool {
+        ring[v].contains(target)
     }
 
     /// Compute exact VT + EE ground truth on a single frame using an exact CPU 3D spatial hash.
@@ -161,6 +156,13 @@ enum ExactCpuOracle {
         let critR2 = (0.5 * r) * (0.5 * r)
         let cell = max(r * 1.5, mesh.avgEdgeLen * 1.5)
         let invCell = 1.0 / cell
+
+        var ring = [[UInt32]](repeating: [], count: vCount)
+        for e in 0..<eCount {
+            let a = mesh.edges[e * 2], b = mesh.edges[e * 2 + 1]
+            ring[Int(a)].append(b)
+            ring[Int(b)].append(a)
+        }
 
         // 1) Exact Face Hash (insert every cell overlapped by each triangle's AABB)
         var faceGrid = [Int64: [Int]]()
@@ -213,7 +215,7 @@ enum ExactCpuOracle {
                             let d2 = triDistSq(a, b, c, p)
                             if d2 >= r2 { continue }
                             // Match 1-ring exclusion with 2.4mm crease guard
-                            let isAdj = is1Ring(mesh.vertAdj8, v, f0) || is1Ring(mesh.vertAdj8, v, f1) || is1Ring(mesh.vertAdj8, v, f2)
+                            let isAdj = is1Ring(ring, v, f0) || is1Ring(ring, v, f1) || is1Ring(ring, v, f2)
                             if isAdj && d2 >= creaseR2 { continue }
                             hits.append((d2, UInt32(f)))
                         }
@@ -281,8 +283,8 @@ enum ExactCpuOracle {
                             let q0 = readV3(pos, Int(v0)), q1 = readV3(pos, Int(v1))
                             let d2 = edgeDistSq(p0, p1, q0, q1)
                             if d2 >= r2 { continue }
-                            let isAdj = is1Ring(mesh.vertAdj8, Int(u0), v0) || is1Ring(mesh.vertAdj8, Int(u0), v1) ||
-                                        is1Ring(mesh.vertAdj8, Int(u1), v0) || is1Ring(mesh.vertAdj8, Int(u1), v1)
+                            let isAdj = is1Ring(ring, Int(u0), v0) || is1Ring(ring, Int(u0), v1) ||
+                                        is1Ring(ring, Int(u1), v0) || is1Ring(ring, Int(u1), v1)
                             if isAdj && d2 >= creaseR2 { continue }
                             hits.append((d2, UInt32(o)))
                         }
