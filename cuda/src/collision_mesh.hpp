@@ -29,6 +29,10 @@ struct CollisionMesh {
     std::vector<uint32_t> edgeAdj8;       // [E * 8]: up to 6 vertex-adjacent + 2 2-hop edges
     std::vector<uint32_t> compIds;        // [V]: connected component ID per vertex
 
+    /// Whether every index in `facesPtr[0 .. fCount * 3)` names one of `vCount` vertices,
+    /// as the constructor requires (it reads and writes past its vertex arrays otherwise).
+    static bool facesAreInRange(const uint32_t* facesPtr, uint32_t fCount, uint32_t vCount);
+
     CollisionMesh() = default;
     CollisionMesh(
         const float* restPosPtr,

@@ -17,6 +17,14 @@ static inline bool containsU32(const std::vector<uint32_t>& vec, uint32_t val) {
     return std::find(vec.begin(), vec.end(), val) != vec.end();
 }
 
+bool CollisionMesh::facesAreInRange(const uint32_t* facesPtr, uint32_t fCount, uint32_t vCount) {
+    const size_t indexCount = static_cast<size_t>(fCount) * 3;
+    for (size_t i = 0; i < indexCount; ++i) {
+        if (facesPtr[i] >= vCount) return false;
+    }
+    return true;
+}
+
 CollisionMesh::CollisionMesh(
     const float* restPosPtr,
     uint32_t vCount,

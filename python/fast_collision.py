@@ -166,7 +166,10 @@ class CollisionDetector:
             ctypes.byref(cfg),
         )
         if not handle:
-            raise RuntimeError("Failed to initialize FastCollision GPU detector.")
+            raise RuntimeError(
+                "Failed to initialize FastCollision GPU detector "
+                "(no GPU device, an empty mesh, or a face index >= vertex count)."
+            )
         self._handle = handle
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
         # Ask the library how many pairs it may write instead of re-deriving its formula.

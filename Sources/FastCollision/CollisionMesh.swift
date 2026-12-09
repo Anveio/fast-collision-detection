@@ -20,7 +20,14 @@ public struct CollisionMesh {
     public let edgeAdj8: [UInt32]       // [E * 8]: up to 6 vertex-adjacent + 2 2-hop edges
     public let compIds: [UInt32]        // [V]: connected component ID per vertex
 
+    /// Whether every index in `faces` names one of `vertexCount` vertices, as `init` requires.
+    public static func facesAreInRange(_ faces: [UInt32], vertexCount: Int) -> Bool {
+        faces.allSatisfy { Int($0) < vertexCount }
+    }
+
     /// Build all topology tables automatically from raw triangle mesh `(restPositions, faces)`.
+    /// Every face index must be below `restPositions.count / 3` (an out-of-range index traps);
+    /// check untrusted topology with `facesAreInRange(_:vertexCount:)` first.
     public init(restPositions: [Float], faces: [UInt32], edges explicitEdges: [UInt32]? = nil) {
         let vCount = restPositions.count / 3
         let fCount = faces.count / 3

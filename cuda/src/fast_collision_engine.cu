@@ -688,6 +688,9 @@ FCD_API FcdDetector* fcd_create(
     const FcdConfig* config
 ) {
     if (!rest_positions || !faces || vertex_count == 0u || face_count == 0u) return nullptr;
+    // The engine builds its CollisionMesh first; a face index past the vertex arrays would
+    // write past vertFace2 and read past restPositions there.
+    if (!fcd::CollisionMesh::facesAreInRange(faces, face_count, vertex_count)) return nullptr;
     FcdConfig cfg{};
     if (config) {
         cfg = *config;
