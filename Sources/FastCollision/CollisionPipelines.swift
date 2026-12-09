@@ -26,6 +26,32 @@ final class CollisionPipelines {
     /// BVH8 specialisation: Top-K per query, and whether the refit writes extrapolated positions.
     let topK: Int
     let swept: Bool
+
+    private static func inlineCommonHeader(_ source: String, shaderName: String, commonSrc: String) throws -> String {
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        var out: [String] = []
+        out.reserveCapacity(lines.count + 2)
+        var replaced = false
+        for (idx, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("#include") && trimmed.contains("\"fcd_gpu_common.h\"") {
+                out.append("#line 1 \"fcd_gpu_common.h\"")
+                out.append(commonSrc)
+                out.append("#line \(idx + 2) \"\(shaderName)\"")
+                replaced = true
+            } else {
+                out.append(String(line))
+            }
+        }
+        guard replaced else {
+            throw NSError(
+                domain: "FastCollision",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Missing #include \"fcd_gpu_common.h\" in \(shaderName)"]
+            )
+        }
+        return out.joined(separator: "\n")
+    }
     let psoStCflCheck: MTLComputePipelineState
     let psoStCflPrepare: MTLComputePipelineState
     let psoStClear: MTLComputePipelineState
@@ -47,14 +73,20 @@ final class CollisionPipelines {
     private init(device: MTLDevice, topK: Int, swept: Bool) throws {
         self.topK = topK
         self.swept = swept
-        // Load bundled Metal shaders
-        guard let stUrl = Bundle.module.url(forResource: "StKnn", withExtension: "metal"),
+        // Load bundled Metal shaders + shared cross-backend GPU common header
+        guard let commonUrl = Bundle.module.url(forResource: "fcd_gpu_common", withExtension: "h"),
+              let stUrl = Bundle.module.url(forResource: "StKnn", withExtension: "metal"),
               let bvhUrl = Bundle.module.url(forResource: "Bvh8", withExtension: "metal"),
               let gridUrl = Bundle.module.url(forResource: "GridHash", withExtension: "metal") else {
             throw NSError(domain: "FastCollision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing bundled Metal shaders"])
         }
-        let stSrc = try String(contentsOf: stUrl, encoding: .utf8)
-        let bvhSrc = try String(contentsOf: bvhUrl, encoding: .utf8)
+        let commonSrc = try String(contentsOf: commonUrl, encoding: .utf8)
+        let stSrc = try Self.inlineCommonHeader(
+            try String(contentsOf: stUrl, encoding: .utf8), shaderName: "StKnn.metal", commonSrc: commonSrc
+        )
+        let bvhSrc = try Self.inlineCommonHeader(
+            try String(contentsOf: bvhUrl, encoding: .utf8), shaderName: "Bvh8.metal", commonSrc: commonSrc
+        )
         let gridSrc = try String(contentsOf: gridUrl, encoding: .utf8)
 
         let opts = MTLCompileOptions()

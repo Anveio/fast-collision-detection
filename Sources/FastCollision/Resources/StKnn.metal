@@ -1,31 +1,17 @@
 #include <metal_stdlib>
 using namespace metal;
 
-constant uint INVALID_ID = 0xffffffffu;
-constant uint CAND_STRIDE = 4u;
-constant uint CAND_K = 4u;
-constant uint HASH_SLOTS_VT = 8u;
-constant float LOCAL_CREASE_R2 = 0.0024f * 0.0024f;
+#include "fcd_gpu_common.h"
 
-struct StMetalParams {
-    uint vertexCount;
-    uint faceCount;
-    uint edgeCount;
-    uint maxVtPairs;
-    uint maxEePairs;
-    uint hashBuckets;
-    uint hashMask;
-    uint detectCount;
-    float queryRadius;
-    float localRestRadius;
-    float invCellSize;
-    float edgeParallelEps;
-    uint facePatchCount;
-    uint enablePatchCull;
-    float invCellSizeE;
-    uint doHash;            // 0 = off-hash (check doHashFlag), 1 = hash (stride=1), 2 = hash + save prevPos (stride>1)
-    uint edgeProbePhase;
-};
+constant uint INVALID_ID = FCD_INVALID_ID;
+constant uint CAND_STRIDE = FCD_CAND_STRIDE;
+constant uint CAND_K = FCD_CAND_K;
+constant uint HASH_SLOTS_VT = FCD_HASH_SLOTS_VT;
+constant float LOCAL_CREASE_R2 = FCD_LOCAL_CREASE_R2;
+
+typedef FcdStParams StMetalParams;
+typedef FcdStFaceGeo StFaceGeo;
+typedef FcdStEdgeGeo StEdgeGeo;
 
 struct StCflIndirectParams {
     uint clearTg;
@@ -34,13 +20,9 @@ struct StCflIndirectParams {
     uint _pad2;
 };
 
-// Per-step packed geometry. st_pack_insert_hash rewrites both arrays on every detect step, so a
-// candidate evaluation is one contiguous fetch (three or two 16-byte rows) instead of an index
-// load followed by scattered position gathers. Each row's w lane carries a vertex id, bit-cast
-// and never used as a number: that keeps a row to a single load.
-struct StFaceGeo { float4 a; float4 b; float4 c; };   // corner xyz | corner vertex id
-struct StEdgeGeo { float4 p0; float4 p1; };           // endpoint xyz | endpoint vertex id
-static_assert(sizeof(StFaceGeo) == 48 && sizeof(StEdgeGeo) == 32, "ST-kNN geometry record layout");
+struct StPatchParams {
+    uint facePatchCount;
+};
 
 struct PatchWorldData {
     float4 loMinCos;
@@ -54,104 +36,21 @@ inline float3 readV3(device const float* arr, uint idx) {
 }
 
 inline uint hashCell3(int3 c, uint mask) {
-    uint h = (uint(c.x) * 73856093u) + (uint(c.y) * 19349663u) + (uint(c.z) * 83492791u);
-    return h & mask;
+    return fcd_hash_cell3(c.x, c.y, c.z, mask);
 }
 
-// Coincident corners reduce a face to one segment (or a point).
-inline bool collapsedTriDistSq(float3 a, float3 b, float3 c, float3 p, thread float& distSq) {
-    bool abCollapsed = all(a == b);
-    if (!abCollapsed && !all(a == c) && !all(b == c)) return false;
-
-    float3 edge = abCollapsed ? c - a : b - a;
-    float3 ap = p - a;
-    float lenSq = dot(edge, edge);
-    float t = lenSq > 0.0f ? saturate(dot(ap, edge) / lenSq) : 0.0f;
-    float3 diff = ap - t * edge;
-    distSq = dot(diff, diff);
-    return true;
-}
-
-// Closest point on a triangle by Voronoi region (Ericson), written without data-dependent control
-// flow. Each region's squared distance is formed by the same expression its early return would
-// use, and the first matching region is selected, so the result is the one the early-return
-// chain gives. Threads of one SIMD group land in different regions, which makes the group run
-// every arm of a branchy version anyway.
 inline float triangleDistSq(float3 a, float3 b, float3 c, float3 p) {
-    float3 ab = b - a;
-    float3 ac = c - a;
-    float3 ap = p - a;
-    float3 bp = p - b;
-    float3 cp = p - c;
-    float d1 = dot(ab, ap), d2 = dot(ac, ap);
-    float d3 = dot(ab, bp), d4 = dot(ac, bp);
-    float d5 = dot(ab, cp), d6 = dot(ac, cp);
-    float vc = d1 * d4 - d3 * d2;
-    float vb = d5 * d2 - d1 * d6;
-    float va = d3 * d6 - d5 * d4;
-    float e43 = d4 - d3, e56 = d5 - d6;
-
-    bool rA  = (d1 <= 0.0f) && (d2 <= 0.0f);
-    bool rB  = (d3 >= 0.0f) && (d4 <= d3);
-    bool rAB = (vc <= 0.0f) && (d1 >= 0.0f) && (d3 <= 0.0f);
-    bool rC  = (d6 >= 0.0f) && (d5 <= d6);
-    bool rAC = (vb <= 0.0f) && (d2 >= 0.0f) && (d6 <= 0.0f);
-    bool rBC = (va <= 0.0f) && (e43 >= 0.0f) && (e56 >= 0.0f);
-
-    // A region's quotient is only used when that region is selected; guard the others' divisors.
-    float dAB = d1 - d3, dAC = d2 - d6, dBC = e43 + e56, dIn = va + vb + vc;
-    float tAB = d1 / select(1.0f, dAB, dAB != 0.0f);
-    float tAC = d2 / select(1.0f, dAC, dAC != 0.0f);
-    float tBC = e43 / select(1.0f, dBC, dBC != 0.0f);
-    float inv = 1.0f / select(1.0f, dIn, dIn != 0.0f);
-
-    float3 toFace = ap - ab * (vb * inv) - ac * (vc * inv);
-    float3 toBC = bp - tBC * (c - b);
-    float3 toAC = ap - tAC * ac;
-    float3 toAB = ap - tAB * ab;
-    // Later selects take priority, matching the order of the early returns.
-    float distSq = dot(toFace, toFace);
-    distSq = select(distSq, dot(toBC, toBC), rBC);
-    distSq = select(distSq, dot(toAC, toAC), rAC);
-    distSq = select(distSq, dot(cp, cp), rC);
-    distSq = select(distSq, dot(toAB, toAB), rAB);
-    distSq = select(distSq, dot(bp, bp), rB);
-    distSq = select(distSq, dot(ap, ap), rA);
-
-    // Coincident corners (a face collapsed to a segment or a point) are rare: keep their exact path.
-    float collapsedD2;
-    if (collapsedTriDistSq(a, b, c, p, collapsedD2)) distSq = collapsedD2;
-    return distSq;
+    return fcd_tri_dist_sq_branchless(a, b, c, p);
 }
 
 inline float closestEdgeEdgeDistSqFast(float3 p1, float3 d1, float a, float invA,
                                        float3 p2, float3 d2, float e, float invE) {
-    float3 r = p1 - p2;
-    float f = dot(d2, r);
-    float c = dot(d1, r);
-    float b = dot(d1, d2);
-    // |d1 x d2|^2 equals a*e - b*b, but the subtraction cancels for nearly parallel edges, and the
-    // old absolute 1e-12 cutoff treated every pair within ~0.6 deg (1 cm edges) to ~2 deg (5 mm
-    // edges) as parallel, overestimating their distance. Use the cross products, with a cutoff
-    // relative to the edge lengths. (d2 x r).(d1 x d2) equals b*f - c*e.
-    float3 n = cross(d1, d2);
-    float denom = dot(n, n);
-    float s = (denom > 1.0e-12f * a * e) ? saturate(dot(cross(d2, r), n) / denom) : 0.0f;
-    float t = (b * s + f) * invE;
-    if (t <= 0.0f) {
-        t = 0.0f;
-        s = saturate(-c * invA);
-    } else if (t >= 1.0f) {
-        t = 1.0f;
-        s = saturate((b - c) * invA);
-    }
-    float3 diff = fma(d1, s, r) - d2 * t;
-    return dot(diff, diff);
+    return fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, invE);
 }
 
 // ---------- Kept for compatibility ----------
 kernel void st_patch_bounds(
-    constant StMetalParams& u [[buffer(0)]],
+    constant StPatchParams& u [[buffer(0)]],
     device const float* pos [[buffer(1)]],
     device const uint* faces [[buffer(2)]],
     device PatchWorldData* patchWorld [[buffer(3)]],
@@ -169,7 +68,7 @@ kernel void st_patch_bounds(
 }
 
 kernel void st_patch_cull(
-    constant StMetalParams& u [[buffer(0)]],
+    constant StPatchParams& u [[buffer(0)]],
     device const PatchWorldData* patchWorld [[buffer(1)]],
     device const float4* patchRestBounds [[buffer(2)]],
     device uint* patchActive [[buffer(3)]],
@@ -285,7 +184,7 @@ kernel void st_pack_insert_hash(
     bool refresh = (u.doHash != 0u) || (hashState[0] != 0u);
     if (gid == 0u && refresh) {
         hashState[1] = u.detectCount;
-        hashState[2] = as_type<uint>(u.invCellSize);
+        hashState[2] = as_type<uint>(u.invHashCell);
     }
     if (gid < u.edgeCount) {
         uint eo = gid * 2u;
@@ -310,12 +209,12 @@ kernel void st_pack_insert_hash(
 
         if (!refresh) return;
         float3 cent = (a + b + c) * (1.0f / 3.0f);
-        int3 cell = int3(floor(cent * u.invCellSize));
+        int3 cell = int3(floor(cent * u.invHashCell));
         // A face is filed under its centroid's cell. A face wider than WIDE_FACE_SPAN cells on
         // some axis would then be invisible from most of its own area (a coarse mesh over a fine
         // one, where the cell follows the fine mesh), so file it in every cell its bounds touch.
-        int3 lo = int3(floor(min(a, min(b, c)) * u.invCellSize));
-        int3 hi = int3(floor(max(a, max(b, c)) * u.invCellSize));
+        int3 lo = int3(floor(min(a, min(b, c)) * u.invHashCell));
+        int3 hi = int3(floor(max(a, max(b, c)) * u.invHashCell));
         int3 span = hi - lo + 1;
         bool wide = max(span.x, max(span.y, span.z)) > WIDE_FACE_SPAN
                  && uint(span.x) * uint(span.y) * uint(span.z) <= WIDE_FACE_MAX_CELLS;
@@ -329,6 +228,7 @@ kernel void st_pack_insert_hash(
         }
     }
 }
+
 
 // vertAdj8 stores direct mesh neighbors. vertGraph8 also includes propagation jumps.
 struct DirectNeighbors {
@@ -543,7 +443,7 @@ kernel void st_prop_vt(
 
             // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3 unless CFL triggers!
             if (effDoHash != 0u && top.d3 > 0.0f) {
-                float invC = u.invCellSize;
+                float invC = u.invHashCell;
                 int3 c0 = int3(floor(p * invC - 0.5f));
                 for (int dz = 0; dz <= 1; dz++) {
                     for (int dy = 0; dy <= 1; dy++) {
@@ -804,7 +704,7 @@ kernel void st_prop_ee(
             bool reuseProbe = effDoHash == 0u && longEdge &&
                               u.detectCount - doHashFlag[1] == 1u && doHashFlag[2] != 0u;
             if (freshProbe || reuseProbe) {
-                float invC = reuseProbe ? as_type<float>(doHashFlag[2]) : u.invCellSize;
+                float invC = reuseProbe ? as_type<float>(doHashFlag[2]) : u.invHashCell;
                 uint probes = reuseProbe ? 2u : 1u;
                 uint lastBucket = INVALID_ID;
                 for (uint j = 0u; j < probes; j++) {
