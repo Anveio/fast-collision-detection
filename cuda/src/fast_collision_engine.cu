@@ -131,6 +131,7 @@ public:
     uint32_t* d_stLongState = nullptr;
     uint32_t* d_stLongEdgeQueue = nullptr;
     bool      stHashStateMayBeSet = false;
+    float     lastStRadius = 0.0f;
 
     // BVH8 state buffers
     Bvh8CudaParams bvh8FaceU{};
@@ -551,6 +552,7 @@ public:
         }
         ok = cudaOk(cudaStreamSynchronize(stream)) && ok;
         stHashStateMayBeSet = false;
+        lastStRadius = 0.0f;
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;
         stepCounter = 0u;
@@ -687,6 +689,7 @@ public:
             qR, mesh.avgEdgeLen, maxVt, maxEe,
             &stU, &pingIdx, &cflCheckInt
         );
+        fcd_core_track_st_radius(&lastStRadius, &stU, &cflCheckInt);
         const bool doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0u;
         const bool cflCheck = (cflCheckInt != 0);
         bool forgetBuild = false;
