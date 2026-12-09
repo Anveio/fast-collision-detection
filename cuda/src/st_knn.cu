@@ -421,18 +421,13 @@ __global__ void st_prop_vt_kernel(
                             uint32_t cnt = __ldg(faceHashCount + h);
                             if (cnt == 0u) continue;
                             // Fetch low 4 slots first; only fetch high 4 slots when cnt > 4.
+                            cnt = cnt < HASH_SLOTS_VT ? cnt : HASH_SLOTS_VT;
                             const uint4* bucket = reinterpret_cast<const uint4*>(faceHashSlots) + h * 2u;
                             const uint4 lo = __ldg(bucket);
-                            evalFaceCand(v, p, directNeighbors, lo.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                            if (cnt > 1u) evalFaceCand(v, p, directNeighbors, lo.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                            if (cnt > 2u) evalFaceCand(v, p, directNeighbors, lo.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                            if (cnt > 3u) evalFaceCand(v, p, directNeighbors, lo.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                            if (cnt > 4u && worstD2 > 0.0f) {
-                                const uint4 hi = __ldg(bucket + 1);
-                                evalFaceCand(v, p, directNeighbors, hi.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                                if (cnt > 5u) evalFaceCand(v, p, directNeighbors, hi.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                                if (cnt > 6u) evalFaceCand(v, p, directNeighbors, hi.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                                if (cnt > 7u) evalFaceCand(v, p, directNeighbors, hi.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            const uint4 hi = (cnt > 4u) ? __ldg(bucket + 1) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
+                            const uint32_t slots[8] = { lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w };
+                            for (uint32_t s = 0u; s < cnt; ++s) {
+                                evalFaceCand(v, p, directNeighbors, slots[s], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                             }
                         }
                     }
