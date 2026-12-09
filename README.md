@@ -22,43 +22,50 @@ bash scripts/score.sh
 
 Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **12 dynamic over-time trajectories (Suite v3)** — 9 regular-grid stress scenes (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`) plus **3 unstructured, irregular-valence, ID-shuffled scenes** (`10K Unstructured Fold`, `12K Irregular Sleeve` 3D shell, `Coarse-on-Fine Contact`) — reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
 
-### Current Scoreboard — Suite v3 (12 scenes, 1 Table per Backend — see [LEADERBOARD.md](LEADERBOARD.md))
+### Current Scoreboard — Suite v3 (12 scenes, 3 Methods × 3 Tiers per Backend — see [LEADERBOARD.md](LEADERBOARD.md))
 
-Official tables are **maintainer-verified apples-to-apples** on reference hardware (**Apple M5** for Metal; the **exact same NVIDIA Tesla T4** for CUDA and Warp). Tiers are defined by **recall target, not algorithm** — **Tier 1 Exact (`100.0%`)**, **Tier 2 High-Recall (`≥ 99.5%` VT & EE crit)**, **Tier 3 Fast (`≥ 95.0%` VT & EE crit)** — so any method with tunable speed/recall configs can compete across all 3 tiers.
+Official tables are **1 table per backend (3 methods × 3 tiers = 9 rows each)**, **maintainer-verified apples-to-apples** on reference hardware (**Apple M5** for Metal; the **exact same NVIDIA Tesla T4** for CUDA and Warp). Tiers are defined by **recall target, not algorithm** — **Tier 1 Exact (`100.0%`)**, **Tier 2 High-Recall (`≥ 99.5%` VT & EE crit)**, **Tier 3 Fast (`≥ 95.0%` VT & EE crit)** — so any method with tunable speed/recall configs can compete across all 3 tiers (`—` marks slots that are structurally approximate or still open).
 
-#### Metal (`Apple M5`, `bash scripts/score.sh` — Suite v3, 12 scenes)
-| Tier | Method / Config | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| Tier 1 (Exact) | `bvh8 (exact, s=1)` | **5.716 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Tier 2 (`≥99.5%`) | `st-knn (hash s=2)` | **3.975 ms** | 99.9% | 99.7% | 99.7% | 99.1% | 0.31x | PASS |
-| Tier 2 (`≥99.5%`) | `st-knn (hash s=1)` | **4.458 ms** | 100.0% | 99.7% | 99.9% | 99.2% | 0.31x | PASS |
-| Tier 3 (`≥95%`) | `meshlet-knn (s=6)` (PR #58+) | **2.496 ms** | 99.9% | 99.0% | 99.4% | 97.4% | 0.31x | PASS |
-| Tier 3 (`≥95%`) | `bvh8 (amort, s=2)` | **4.652 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
-| Reference | `grid-hash (exact)` | **30.008 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
+#### 1. Metal (`Apple M5`, `bash scripts/score.sh` — Suite v3, 12 scenes)
+| Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **5.716 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.652 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
+| `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **3.975 ms** | 99.9% | 99.7% | 99.7% | 99.1% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
+| `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.496 ms** | 99.9% | 99.0% | 99.4% | 97.4% | PASS |
 
-*(External Suite v2 9-scene Metal references on Apple M5: `Metal Hardware RT` [`baselines/metal_rt/`] **42.280 ms**, `BVTT Front Tracking` [`baselines/bvtt_front/`, Tang et al. style] **64.675 ms**, vs. `st-knn (hash s=2)` **2.465 ms** on the same 9 scenes.)*
+#### 2. CUDA (`NVIDIA Tesla T4`, `bash scripts/score_cuda.sh --device-only` — Suite v3, 12 scenes)
+| Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.228 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.815 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
+| `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.339 ms** | 99.9% | 99.7% | 99.7% | 99.1% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
+| `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.319 ms** | 99.9% | 99.0% | 99.4% | 97.5% | PASS |
 
-#### CUDA (`NVIDIA Tesla T4`, `bash scripts/score_cuda.sh --device-only` — Suite v3, 12 scenes)
-| Tier | Method / Config | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| Tier 1 (Exact) | `bvh8 (exact, s=1)` | **6.228 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Tier 2 (`≥99.5%`) | `st-knn (hash s=2)` | **4.339 ms** | 99.9% | 99.7% | 99.7% | 99.1% | 0.31x | PASS |
-| Tier 2 (`≥99.5%`) | `st-knn (hash s=1)` | **5.455 ms** | 100.0% | 99.7% | 99.9% | 99.2% | 0.31x | PASS |
-| Tier 3 (`≥95%`) | `meshlet-knn (s=6)` | **2.319 ms** | 99.9% | 99.0% | 99.4% | 97.5% | 0.31x | PASS |
-| Tier 3 (`≥95%`) | `bvh8 (amort, s=2)` | **4.815 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
-| Reference | `grid-hash (exact)` | **25.874 ms** | 99.7% | 99.1% | 99.8% | 99.3% | 0.31x | PASS |
-| Reference | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`, 9 scenes) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
+#### 3. Warp (`NVIDIA Tesla T4`, `bash scripts/score_warp.sh` — Suite v3, 12 scenes, same T4 as CUDA)
+| Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `bvh8` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | *(open)* |
+| `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `bvh8` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
+| `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `st-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `st-knn` | Tier 3 (`≥95%`) | `4-lane tile` | **7.534 ms** | 99.9% | 99.3% | 99.7% | 98.4% | PASS |
+| `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `meshlet-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 
-#### Warp (`NVIDIA Tesla T4`, `bash scripts/score_warp.sh` — Suite v3, 12 scenes, same T4 as CUDA)
-| Tier | Method / Config | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| Tier 1 (Exact) | *(open)* | — | — | — | — | — | — | — |
-| Tier 2 (`≥99.5%`) | *(open)* | — | — | — | — | — | — | — |
-| Tier 3 (`≥95%`) | `warp st-knn` (`python/fast_collision_warp.py`) | **7.534 ms** | 99.9% | 99.3% | 99.7% | 98.4% | 0.31x | PASS |
-| Reference | `Newton / Warp` (default `16/32` slots, PR #68*) | **33.781 ms*** | 68.8% | 87.9% | 72.0% | 90.5% | 3923x | FAIL |
-| Reference | `Newton / Warp` (overflow-free `201/351` slots*) | **34.832 ms*** | 100.0% | 100.0% | 100.0% | 99.8% | 3923x | REF |
-
-*\*`Newton / Warp` (PR #68) was scored on a separate GPU (~18× slower than `st-knn s=2` on that GPU; default `16/32` slots drop 95M VT / 435M EE entries). Contributor-reported L40 Warp numbers (`0.651 ms` at PR #56) are in [docs/warp.md](docs/warp.md).*
+*(Reference baselines — `grid-hash` `30.0 ms` M5 / `25.9 ms` T4, `Metal Hardware RT` `42.3 ms`, `BVTT Front` `64.7 ms`, `GIPC LBVH` `299.4 ms`, `Newton / Warp` `34.8 ms` overflow-free / `68.8%` VT crit at default `16/32` slots — are listed in **[LEADERBOARD.md](LEADERBOARD.md#reference-baselines-not-hillclimb-targets)**. Contributor-reported L40 Warp numbers are in **[docs/warp.md](docs/warp.md)**.)*
 
 > **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and **`meshlet-knn`** on Metal & CUDA). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
