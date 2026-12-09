@@ -154,6 +154,7 @@ public final class FastCollisionEngine {
     /// `bufStDoHashFlag` may still hold a CFL-triggered refresh, or the record of a hash build,
     /// from an earlier step.
     private var stHashStateMayBeSet = false
+    private var lastStRadius: Float = 0
     private let bufVtCandA: MTLBuffer
     private let bufVtCandB: MTLBuffer
     private let bufEeCandA: MTLBuffer
@@ -681,6 +682,7 @@ public final class FastCollisionEngine {
             indPtr[slot * 4 + 3] = 0
         }
         stHashStateMayBeSet = false
+        lastStRadius = 0
         meshletKnn?.reset()
         stepCounter = 0
         stDetectCount = 0
@@ -1033,6 +1035,7 @@ public final class FastCollisionEngine {
             qR, mesh.avgEdgeLen, maxVt, maxEe,
             &stU, &pingIdx, &cflCheckInt
         )
+        fcd_core_track_st_radius(&lastStRadius, &stU, &cflCheckInt)
         let doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0
         if config.fastBudget {
             stU.doHash |= FCD_ST_FLAG_FAST_BUDGET
