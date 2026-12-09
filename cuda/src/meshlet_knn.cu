@@ -1282,7 +1282,13 @@ __global__ void ms_reuse_ee_kernel(
             const bool fe0Ok = (fe0.w > origE), fe1Ok = (fe1.w > origE);
             const bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
 
-            if (own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount && !fe0Ok && !fe1Ok && !hasVirt) {
+            bool skip = own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount && !fe0Ok && !fe1Ok && !hasVirt;
+            if (skip) {
+                const uint32_t vt0y = rawVt0.y & MS_ID_MASK, vt1y = rawVt1.y & MS_ID_MASK;
+                skip = (vt0y >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0y).w <= origE)
+                    && (vt1y >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1y).w <= origE);
+            }
+            if (skip) {
                 eeTop4Out[re] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
             } else {
                 const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
