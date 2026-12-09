@@ -472,11 +472,26 @@ kernel void st_prop_vt(
                 }
             }
 
-            // Snapshot the frontier: a closer face can replace any live Top-4 slot.
-            const uint4 seeds = uint4(bestId[0], bestId[1], bestId[2], bestId[3]);
-            for (uint j = 0u; j < CAND_K; j++) {
-                const uint seed = seeds[j];
-                if (seed == INVALID_ID) continue;
+            // Best-first frontier: expand the closest Top-4 face not expanded yet, once for each face the
+            // list holds before the expansion (as many faceAdj4 rows and candidate tests as expanding each
+            // of those faces). A closer face that enters the Top-4 while the frontier grows is expanded in
+            // the same step instead of the face it displaced, so the list follows a contact that slides
+            // across the opposing surface without waiting a step per ring of faces.
+            uint expansions = 0u;
+            for (uint k = 0u; k < CAND_K; k++) expansions += (bestId[k] != INVALID_ID) ? 1u : 0u;
+            uint4 expanded = uint4(INVALID_ID);
+            for (uint j = 0u; j < expansions; j++) {
+                uint pick = 0u;
+                float pickD2 = trackR2;
+                for (uint k = 0u; k < CAND_K; k++) {
+                    if (bestD2[k] < pickD2 && !any(expanded == bestId[k])) {
+                        pick = k;
+                        pickD2 = bestD2[k];
+                    }
+                }
+                if (pickD2 >= trackR2) break;
+                const uint seed = bestId[pick];
+                expanded[j] = seed;
                 const uint4 adjacent = ((device const uint4*)faceAdj4)[seed];
                 for (uint k = 0u; k < 4u; k++) {
                     evalFaceCand(v, p, ring, adjacent[k], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);

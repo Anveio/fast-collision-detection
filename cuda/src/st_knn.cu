@@ -398,12 +398,32 @@ __global__ void st_prop_vt_kernel(
                 }
             }
 
-            // Snapshot the frontier: a closer face can replace any live Top-4 slot.
-            const uint32_t seeds[CAND_K] = {bestId[0], bestId[1], bestId[2], bestId[3]};
+            // Best-first frontier: expand the closest Top-4 face not expanded yet, once for each face the
+            // list holds before the expansion (as many faceAdj4 rows and candidate tests as expanding each
+            // of those faces). A closer face that enters the Top-4 while the frontier grows is expanded in
+            // the same step instead of the face it displaced, so the list follows a contact that slides
+            // across the opposing surface without waiting a step per ring of faces.
+            uint32_t expansions = 0u;
+            #pragma unroll
+            for (uint32_t k = 0u; k < CAND_K; ++k) expansions += (bestId[k] != INVALID_ID) ? 1u : 0u;
+            uint32_t expanded[CAND_K] = {INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID};
             #pragma unroll
             for (uint32_t j = 0u; j < CAND_K; ++j) {
-                const uint32_t seed = seeds[j];
-                if (seed == INVALID_ID) continue;
+                if (j >= expansions) break;
+                uint32_t pick = 0u;
+                float pickD2 = trackR2;
+                #pragma unroll
+                for (uint32_t k = 0u; k < CAND_K; ++k) {
+                    const uint32_t id = bestId[k];
+                    const bool done = (id == expanded[0]) || (id == expanded[1]) || (id == expanded[2]) || (id == expanded[3]);
+                    if (bestD2[k] < pickD2 && !done) {
+                        pick = k;
+                        pickD2 = bestD2[k];
+                    }
+                }
+                if (pickD2 >= trackR2) break;
+                const uint32_t seed = bestId[pick];
+                expanded[j] = seed;
                 const uint4 adjacent = __ldg(reinterpret_cast<const uint4*>(faceAdj4) + seed);
                 const uint32_t neighbors[4] = {adjacent.x, adjacent.y, adjacent.z, adjacent.w};
                 #pragma unroll
