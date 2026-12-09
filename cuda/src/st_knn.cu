@@ -278,7 +278,7 @@ __device__ __forceinline__ void evalFaceCand(
     const StFaceGeo* __restrict__ faceGeo,
     uint32_t* bestId, float* bestD2, bool* bestLocal, uint32_t& worstIdx, float& worstD2
 ) {
-    if (f == INVALID_ID || alreadyInTopK(f, bestId)) return;
+    if (worstD2 == 0.0f || f == INVALID_ID || alreadyInTopK(f, bestId)) return;
     const float4 ga = __ldg(&faceGeo[f].a);
     const float4 gb = __ldg(&faceGeo[f].b);
     const float4 gc = __ldg(&faceGeo[f].c);
@@ -342,14 +342,16 @@ __global__ void st_prop_vt_kernel(
         const uint4 g0 = __ldg(vg4 + v * 2u);
         const uint4 g1 = __ldg(vg4 + v * 2u + 1u);
         const uint32_t graphNeighbors[6] = { g0.x, g0.y, g0.z, g0.w, g1.x, g1.y };
-        uint32_t nbr0[6];
         bool hasSeed = (own.x != INVALID_ID) || hasRev;
-        #pragma unroll
-        for (uint32_t k = 0u; k < 6u; ++k) {
-            const uint32_t nv = graphNeighbors[k];
-            const uint32_t c0 = (nv != INVALID_ID) ? __ldg(vtCandIn + nv * CAND_STRIDE) : INVALID_ID;
-            nbr0[k] = c0;
-            if (c0 != INVALID_ID) hasSeed = true;
+        if (effDoHash == 0u && !hasSeed) {
+            #pragma unroll
+            for (uint32_t k = 0u; k < 6u; ++k) {
+                const uint32_t nv = graphNeighbors[k];
+                if (nv != INVALID_ID && __ldg(vtCandIn + nv * CAND_STRIDE) != INVALID_ID) {
+                    hasSeed = true;
+                    break;
+                }
+            }
         }
         if (effDoHash == 0u && !hasSeed) {
             reinterpret_cast<uint4*>(vtCandOut)[v] = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
@@ -392,17 +394,19 @@ __global__ void st_prop_vt_kernel(
             // Supplement temporal propagation when no spatial hash is queried.
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
-                if (nbr0[k] != INVALID_ID) {
-                    evalFaceCand(v, p, directNeighbors, nbr0[k], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                    if (effDoHash == 0u) {
-                        const uint32_t second = __ldg(vtCandIn + graphNeighbors[k] * CAND_STRIDE + 1u);
-                        evalFaceCand(v, p, directNeighbors, second, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                const uint32_t nv = graphNeighbors[k];
+                if (nv == INVALID_ID) continue;
+                const uint4 seeds = __ldg(reinterpret_cast<const uint4*>(vtCandIn) + nv);
+                if (seeds.x != INVALID_ID) {
+                    evalFaceCand(v, p, directNeighbors, seeds.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    if (effDoHash == 0u && seeds.y != INVALID_ID) {
+                        evalFaceCand(v, p, directNeighbors, seeds.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                     }
                 }
             }
 
             // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler
-            if (effDoHash != 0u) {
+            if (effDoHash != 0u && worstD2 > 0.0f) {
                 const int32_t c0x = static_cast<int32_t>(floorf(p.x * u.invHashCell - 0.5f));
                 const int32_t c0y = static_cast<int32_t>(floorf(p.y * u.invHashCell - 0.5f));
                 const int32_t c0z = static_cast<int32_t>(floorf(p.z * u.invHashCell - 0.5f));
@@ -412,17 +416,23 @@ __global__ void st_prop_vt_kernel(
                     for (int32_t dy = 0; dy <= 1; ++dy) {
                         #pragma unroll
                         for (int32_t dx = 0; dx <= 1; ++dx) {
+                            if (worstD2 == 0.0f) break;
                             const uint32_t h = hashCell3(c0x + dx, c0y + dy, c0z + dz, u.hashMask);
                             uint32_t cnt = __ldg(faceHashCount + h);
                             if (cnt == 0u) continue;
-                            cnt = cnt < HASH_SLOTS_VT ? cnt : HASH_SLOTS_VT;
-                            // A bucket is 8 ids: fetch it as two 16-byte rows.
+                            // Fetch low 4 slots first; only fetch high 4 slots when cnt > 4.
                             const uint4* bucket = reinterpret_cast<const uint4*>(faceHashSlots) + h * 2u;
                             const uint4 lo = __ldg(bucket);
-                            const uint4 hi = __ldg(bucket + 1);
-                            const uint32_t slots[8] = { lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w };
-                            for (uint32_t s = 0u; s < cnt; ++s) {
-                                evalFaceCand(v, p, directNeighbors, slots[s], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            evalFaceCand(v, p, directNeighbors, lo.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            if (cnt > 1u) evalFaceCand(v, p, directNeighbors, lo.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            if (cnt > 2u) evalFaceCand(v, p, directNeighbors, lo.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            if (cnt > 3u) evalFaceCand(v, p, directNeighbors, lo.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            if (cnt > 4u && worstD2 > 0.0f) {
+                                const uint4 hi = __ldg(bucket + 1);
+                                evalFaceCand(v, p, directNeighbors, hi.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                                if (cnt > 5u) evalFaceCand(v, p, directNeighbors, hi.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                                if (cnt > 6u) evalFaceCand(v, p, directNeighbors, hi.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                                if (cnt > 7u) evalFaceCand(v, p, directNeighbors, hi.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                             }
                         }
                     }

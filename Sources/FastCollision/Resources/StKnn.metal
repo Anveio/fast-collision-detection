@@ -366,7 +366,7 @@ inline void evalFaceCand(
     device const StFaceGeo* faceGeo,
     thread uint* bestId, thread float* bestD2, thread bool* bestLocal, thread uint& worstIdx, thread float& worstD2
 ) {
-    if (f == INVALID_ID || alreadyInTopK(f, bestId)) return;
+    if (worstD2 == 0.0f || f == INVALID_ID || alreadyInTopK(f, bestId)) return;
     const StFaceGeo g = faceGeo[f];
     uint la = as_type<uint>(g.a.w), lb = as_type<uint>(g.b.w), lc = as_type<uint>(g.c.w);
     if (v == la || v == lb || v == lc) return;
@@ -420,13 +420,15 @@ kernel void st_prop_vt(
             ((device uint4*)vtRevIn)[v] = uint4(INVALID_ID);
         }
         uint gBase = v * 8u;
-        uint nbr0[6];
         bool hasSeed = (own.x != INVALID_ID) || hasRev;
-        for (uint k = 0u; k < 6u; k++) {
-            uint nv = vertGraph8[gBase + k];
-            uint c0 = (nv != INVALID_ID) ? vtCandIn[nv * CAND_STRIDE] : INVALID_ID;
-            nbr0[k] = c0;
-            if (c0 != INVALID_ID) hasSeed = true;
+        if (effDoHash == 0u && !hasSeed) {
+            for (uint k = 0u; k < 6u; k++) {
+                uint nv = vertGraph8[gBase + k];
+                if (nv != INVALID_ID && vtCandIn[nv * CAND_STRIDE] != INVALID_ID) {
+                    hasSeed = true;
+                    break;
+                }
+            }
         }
         if (effDoHash == 0u && !hasSeed) {
             ((device uint4*)vtCandOut)[v] = uint4(INVALID_ID);
@@ -465,32 +467,40 @@ kernel void st_prop_vt(
 
             // Supplement temporal propagation when no spatial hash is queried.
             for (uint k = 0u; k < 6u; k++) {
-                if (nbr0[k] != INVALID_ID) {
-                    evalFaceCand(v, p, ring, nbr0[k], faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
-                    if (effDoHash == 0u) {
-                        const uint second = vtCandIn[vertGraph8[gBase + k] * CAND_STRIDE + 1u];
-                        evalFaceCand(v, p, ring, second, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                uint nv = vertGraph8[gBase + k];
+                if (nv == INVALID_ID) continue;
+                uint4 seeds = ((device const uint4*)vtCandIn)[nv];
+                if (seeds.x != INVALID_ID) {
+                    evalFaceCand(v, p, ring, seeds.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                    if (effDoHash == 0u && seeds.y != INVALID_ID) {
+                        evalFaceCand(v, p, ring, seeds.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                     }
                 }
             }
 
             // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3 unless CFL triggers!
-            if (effDoHash != 0u) {
+            if (effDoHash != 0u && worstD2 > 0.0f) {
                 float invC = u.invCellSize;
                 int3 c0 = int3(floor(p * invC - 0.5f));
                 for (int dz = 0; dz <= 1; dz++) {
                     for (int dy = 0; dy <= 1; dy++) {
                         for (int dx = 0; dx <= 1; dx++) {
+                            if (worstD2 == 0.0f) break;
                             uint h = hashCell3(c0 + int3(dx, dy, dz), u.hashMask);
                             uint cnt = faceHashCount[h];
                             if (cnt == 0u) continue;
-                            cnt = min(cnt, HASH_SLOTS_VT);
-                            // A bucket is 8 ids: fetch it as two 16-byte rows.
+                            // Fetch low 4 slots first; only fetch high 4 slots when cnt > 4.
                             const uint4 slotsLo = ((device const uint4*)faceHashSlots)[h * 2u];
-                            const uint4 slotsHi = ((device const uint4*)faceHashSlots)[h * 2u + 1u];
-                            for (uint s = 0u; s < cnt; s++) {
-                                uint f = (s < 4u) ? slotsLo[s] : slotsHi[s - 4u];
-                                evalFaceCand(v, p, ring, f, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            evalFaceCand(v, p, ring, slotsLo.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            if (cnt > 1u) evalFaceCand(v, p, ring, slotsLo.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            if (cnt > 2u) evalFaceCand(v, p, ring, slotsLo.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            if (cnt > 3u) evalFaceCand(v, p, ring, slotsLo.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                            if (cnt > 4u && worstD2 > 0.0f) {
+                                const uint4 slotsHi = ((device const uint4*)faceHashSlots)[h * 2u + 1u];
+                                evalFaceCand(v, p, ring, slotsHi.x, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                                if (cnt > 5u) evalFaceCand(v, p, ring, slotsHi.y, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                                if (cnt > 6u) evalFaceCand(v, p, ring, slotsHi.z, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
+                                if (cnt > 7u) evalFaceCand(v, p, ring, slotsHi.w, faceGeo, bestId, bestD2, bestLocal, worstIdx, worstD2);
                             }
                         }
                     }
