@@ -36,8 +36,9 @@ void fcd_default_config(FcdBackend backend, float query_radius, FcdConfig* out_c
 
 // Create a GPU collision detector from triangle mesh topology + rest positions.
 // rest_positions: float[vertex_count * 3] (x, y, z)
-// faces:          uint32_t[face_count * 3] (v0, v1, v2)
-// Returns NULL on failure (e.g., no Metal device).
+// faces:          uint32_t[face_count * 3] (v0, v1, v2), each index < vertex_count
+// Returns NULL on failure (e.g., no GPU device) and on invalid input: a NULL rest_positions
+// or faces, a zero vertex_count or face_count, or a face index >= vertex_count.
 FcdDetector* fcd_create(
     const float* rest_positions,
     uint32_t vertex_count,
