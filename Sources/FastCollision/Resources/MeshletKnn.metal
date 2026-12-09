@@ -1174,7 +1174,13 @@ kernel void ms_reuse_ee(
             bool fe0Ok = (fe0.w > origE), fe1Ok = (fe1.w > origE);
             bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
 
-            if (own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount && !fe0Ok && !fe1Ok && !hasVirt) {
+            bool skip = own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount && !fe0Ok && !fe1Ok && !hasVirt;
+            if (skip) {
+                uint vt0y = vtTop4Slot[u0].y & MS_ID_MASK, vt1y = vtTop4Slot[u1].y & MS_ID_MASK;
+                skip = (vt0y >= maxSlot || meshletFaceReordEdges4[vt0y].w <= origE)
+                    && (vt1y >= maxSlot || meshletFaceReordEdges4[vt1y].w <= origE);
+            }
+            if (skip) {
                 eeTop4Out[re] = uint4(MS_INVALID_ID);
             } else {
                 QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
