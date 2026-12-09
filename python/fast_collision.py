@@ -35,6 +35,8 @@ BACKEND_MAP = {
     "bvh": 1,
     "grid-hash": 2,
     "grid_hash": 2,
+    "meshlet-knn": 3,
+    "meshlet_knn": 3,
 }
 
 
@@ -144,7 +146,7 @@ class CollisionDetector:
         self,
         rest_positions: np.ndarray,
         faces: np.ndarray,
-        backend: Literal["st-knn", "bvh8", "grid-hash"] = "st-knn",
+        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"] = "st-knn",
         query_radius: float = 0.0075,
         hash_stride: int = 2,
         bvh_stride: int = 1,
@@ -201,7 +203,7 @@ class CollisionDetector:
         )
         return out
 
-    def set_backend(self, backend: Literal["st-knn", "bvh8"]) -> None:
+    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"]) -> None:
         self._lib.fcd_set_backend(self._handle, BACKEND_MAP[backend.lower()])
 
     def reset(self) -> None:

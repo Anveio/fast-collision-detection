@@ -563,6 +563,7 @@ let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhS
     ("st-knn (hash s=2)",  .stKnn,    2, 1),
     ("st-knn (hash s=1)",  .stKnn,    1, 1),
     ("grid-hash (exact)",  .gridHash, 1, 1),
+    ("meshlet-knn (s=6)",  .meshletKnn, 1, 1),
 ]
 var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 var jsonScenes = [[String: Any]]()

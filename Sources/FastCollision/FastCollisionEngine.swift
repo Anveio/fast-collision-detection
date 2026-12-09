@@ -9,6 +9,9 @@ public enum CollisionBackend: Int32 {
     case bvh8 = 1
     /// Counting-sort uniform-grid spatial hash (exact baseline).
     case gridHash = 2
+    /// meshlet-knn: exact meshlet-coherent Top-K discovery every few steps (and on fast motion),
+    /// cheap Top-K re-verification in between; EE derived from VT, with samples on long edges.
+    case meshletKnn = 3
 }
 
 public struct CollisionConfig {
@@ -127,7 +130,7 @@ private struct StCflIndirectParams {
     var pad2: UInt32 = 0
 }
 
-/// Pluggable GPU self-collision detection engine supporting `st-knn`, `bvh8`, and `grid-hash`.
+/// Pluggable GPU self-collision detection engine supporting `st-knn`, `bvh8`, `grid-hash`, and `meshlet-knn`.
 /// Supports zero-copy encoding directly into a caller's `MTLComputeCommandEncoder` (zero overhead)
 /// as well as a standalone `detect(positions:)` API for C/Python/tests.
 public final class FastCollisionEngine {
@@ -216,6 +219,9 @@ public final class FastCollisionEngine {
     private let bufGridFaceSorted: MTLBuffer
     private let bufGridEdgeSorted: MTLBuffer
     private var gridU = GridHashParams()
+
+    // meshlet-knn state (built lazily on first use)
+    private var meshletKnn: MeshletKnn?
 
     // Standalone (CPU/Python/C) scratch buffers
     private let bufStandalonePos: MTLBuffer
@@ -506,6 +512,19 @@ public final class FastCollisionEngine {
         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
         if config.backend == .bvh8 { _ = bvh8Buffers }
         if config.backend == .stKnn { _ = stGeoBuffers }
+        if config.backend == .meshletKnn { _ = try ensureMeshletKnn(queryRadius: config.queryRadius) }
+    }
+
+    /// Edge samples and cluster extents are sized for the build radius, so a smaller radius rebuilds;
+    /// a larger one restarts temporal reuse with a full discovery step.
+    private func ensureMeshletKnn(queryRadius: Float) throws -> MeshletKnn {
+        if let existing = meshletKnn, queryRadius >= existing.builtRadius {
+            if queryRadius != existing.lastRadius { existing.reset() }
+            return existing
+        }
+        let built = try MeshletKnn(device: device, mesh: mesh, queryRadius: queryRadius)
+        meshletKnn = built
+        return built
     }
 
     /// Reset temporal candidate caches (call on simulation reset / teleport).
@@ -525,6 +544,7 @@ public final class FastCollisionEngine {
         memset(bufStCflFlag.contents(), 0, 16)
         memset(bufStDoHashFlag.contents(), 0, 16)
         stHashStateMayBeSet = false
+        meshletKnn?.reset()
         stepCounter = 0
         bvhDetectCount = 0
     }
@@ -557,6 +577,16 @@ public final class FastCollisionEngine {
         let eeCapacity = swept ? min(resultEeCapacity, min(eePair0.length, eePair1.length) / 4) : maxEePairs
         let maxVt = UInt32(overrideMaxVt ?? vtCapacity)
         let maxEe = UInt32(overrideMaxEe ?? eeCapacity)
+
+        if config.backend == .meshletKnn {
+            stepCounter &+= 1
+            try! ensureMeshletKnn(queryRadius: qR).encodeDetect(
+                encoder: enc, positions: bufPos, queryRadius: qR,
+                vtPairV: vtPairV, vtPairF: vtPairF, eePair0: eePair0, eePair1: eePair1,
+                counters: counters, maxVtPairs: maxVt, maxEePairs: maxEe
+            )
+            return true
+        }
 
         if config.backend == .bvh8 {
             let stride = max(1, config.bvhStride)
