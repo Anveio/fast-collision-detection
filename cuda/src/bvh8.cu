@@ -459,6 +459,16 @@ __device__ __forceinline__ uint32_t bvh8TestChildren(
     return mask;
 }
 
+// Clear leaf bits for primitives already seeded into topSlot during warm start.
+template <int TOP_K>
+__device__ __forceinline__ void bvh8ClearWarmSlots(uint32_t& mask, uint32_t pBase, const uint32_t* topSlot) {
+#pragma unroll
+    for (int k = 0; k < TOP_K; ++k) {
+        const uint32_t diff = topSlot[k] - pBase;
+        mask &= ~((diff < 8u) ? (1u << diff) : 0u);
+    }
+}
+
 // ---------- Kernel 3: Fused 8-wide FP16 BVH8 VT + EE Traversal ----------
 template <int TOP_K>
 __global__ void bvh8_query_both_kernel(
@@ -511,13 +521,19 @@ __global__ void bvh8_query_both_kernel(
         const __half2 hiZ = __half2half2(roundUpHalf(p.z));
         __half r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
 
+        uint32_t curLvl = faceU.numLevels - 1u;
+        uint32_t curIdx = 0u;
+        bool hasNode = active;
+        bool hasWarm = false;
+        uint32_t prevCnt = 0u;
+        bool topChanged = false;
+
         if (active && prevVt) {
-            uint32_t cnt = 0u;
-            float worst = 0.0f;
-            const uint32_t* pv = prevVt + static_cast<size_t>(tid) * TOP_K;
+            const size_t vtStride = static_cast<size_t>(faceU.vertexCount);
             for (int i = 0; i < TOP_K; ++i) {
-                const uint32_t sl = pv[i];
+                const uint32_t sl = prevVt[static_cast<size_t>(i) * vtStride + tid];
                 if (sl == INVALID_ID) break;
+                ++prevCnt;
                 const uint4 fv = __ldg(faceVertsOrdered + sl);
                 const uint32_t a = fv.x, b = fv.y, cc = fv.z;
                 if (v == a || v == b || v == cc) continue;
@@ -533,19 +549,27 @@ __global__ void bvh8_query_both_kernel(
                     make_float3(pa4.x, pa4.y, pa4.z), make_float3(pb4.x, pb4.y, pb4.z),
                     make_float3(pc4.x, pc4.y, pc4.z), p, r2);
                 if (isAdj && d2 >= LOCAL_CREASE_R2) continue;
-                if (d2 < r2) { ++cnt; worst = fmaxf(worst, d2); }
+                if (d2 < r2) {
+                    topId[topCnt] = fv.w;
+                    topSlot[topCnt] = sl;
+                    topD2[topCnt] = d2;
+                    ++topCnt;
+                }
             }
-            // All K previous partners still qualify: the K-th nearest is at most `worst`, so a tighter
-            // radius loses nothing (floored at FLT_MIN so a zero distance survives flush-to-zero).
-            // Otherwise keep the full radius (exact fallback).
-            if (cnt == static_cast<uint32_t>(TOP_K)) {
-                r2 = fmaxf(nextafterf(worst, 3.0e38f), 1.17549435e-38f);
-                r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+            hasWarm = (topCnt > 0u);
+            if (hasWarm) {
+                for (uint32_t i = topCnt; i < static_cast<uint32_t>(TOP_K); ++i) topSlot[i] = INVALID_ID;
+            }
+            if (topCnt == static_cast<uint32_t>(TOP_K)) {
+                worstIdx = bvh8WorstIdx<TOP_K>(topD2);
+                r2 = topD2[worstIdx];
+                if (r2 == 0.0f) {
+                    hasNode = false;
+                } else {
+                    r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+                }
             }
         }
-        uint32_t curLvl = faceU.numLevels - 1u;
-        uint32_t curIdx = 0u;
-        bool hasNode = active;
 
         while (hasNode) {
             const Bvh8Node nd = faceNodes[faceU.levelOffset[curLvl] + curIdx];
@@ -553,6 +577,7 @@ __global__ void bvh8_query_both_kernel(
 
             if (curLvl == 0u) {
                 const uint32_t pBase = curIdx << 3u;
+                if (hasWarm && mask != 0u) bvh8ClearWarmSlots<TOP_K>(mask, pBase, topSlot);
                 if (mask != 0u) {
                     bool adjLoaded = false;
                     uint4 adj0 = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
@@ -583,6 +608,7 @@ __global__ void bvh8_query_both_kernel(
                         // Keep 1-ring pairs inside the crease radius (PR #6, matching ST-kNN & oracle).
                         if (isAdj && d2 >= LOCAL_CREASE_R2) continue;
                         if (d2 < r2) {
+                            topChanged = true;
                             if (topCnt < static_cast<uint32_t>(TOP_K)) {
                                 topId[topCnt] = fv.w;
                                 topSlot[topCnt] = pBase + c;
@@ -638,9 +664,12 @@ __global__ void bvh8_query_both_kernel(
         }
 
         uint32_t baseSlot = 0u;
-        if (active && prevVt) {
-            uint32_t* pv = prevVt + static_cast<size_t>(tid) * TOP_K;
-            for (int i = 0; i < TOP_K; ++i) pv[i] = (static_cast<uint32_t>(i) < topCnt) ? topSlot[i] : INVALID_ID;
+        if (active && prevVt && (topChanged || topCnt != prevCnt)) {
+            const size_t vtStride = static_cast<size_t>(faceU.vertexCount);
+            for (uint32_t i = 0u; i < topCnt; ++i) prevVt[static_cast<size_t>(i) * vtStride + tid] = topSlot[i];
+            if (topCnt < static_cast<uint32_t>(TOP_K)) {
+                prevVt[static_cast<size_t>(topCnt) * vtStride + tid] = INVALID_ID;
+            }
         }
         warpReserveSlots(topCnt, pairCounts + 0, baseSlot);
         for (uint32_t i = 0u; i < topCnt; ++i) {
@@ -675,13 +704,19 @@ __global__ void bvh8_query_both_kernel(
         float r2 = edgeU.queryRadiusSq;
         __half r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
 
+        uint32_t curLvl = edgeU.numLevels - 1u;
+        uint32_t curIdx = 0u;
+        bool hasNode = active;
+        bool hasWarm = false;
+        uint32_t prevCnt = 0u;
+        bool topChanged = false;
+
         if (active && prevEe) {
-            uint32_t cnt = 0u;
-            float worst = 0.0f;
-            const uint32_t* pv = prevEe + static_cast<size_t>(qIdx) * TOP_K;
+            const size_t eeStride = static_cast<size_t>(edgeU.primCount);
             for (int i = 0; i < TOP_K; ++i) {
-                const uint32_t sl = pv[i];
+                const uint32_t sl = prevEe[static_cast<size_t>(i) * eeStride + qIdx];
                 if (sl == INVALID_ID) break;
+                ++prevCnt;
                 const uint4 ov = __ldg(edgeVertsOrdered + sl);
                 if (ov.z <= origE) continue;
                 const uint32_t v0 = ov.x, v1 = ov.y;
@@ -695,16 +730,27 @@ __global__ void bvh8_query_both_kernel(
                 const float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA,
                     make_float3(q04.x, q04.y, q04.z), make_float3(q14.x, q14.y, q14.z));
                 if (isAdjE && d2 >= LOCAL_CREASE_R2) continue;
-                if (d2 < r2) { ++cnt; worst = fmaxf(worst, d2); }
+                if (d2 < r2) {
+                    topId[topCnt] = ov.z;
+                    topSlot[topCnt] = sl;
+                    topD2[topCnt] = d2;
+                    ++topCnt;
+                }
             }
-            if (cnt == static_cast<uint32_t>(TOP_K)) {
-                r2 = fmaxf(nextafterf(worst, 3.0e38f), 1.17549435e-38f);
-                r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+            hasWarm = (topCnt > 0u);
+            if (hasWarm) {
+                for (uint32_t i = topCnt; i < static_cast<uint32_t>(TOP_K); ++i) topSlot[i] = INVALID_ID;
+            }
+            if (topCnt == static_cast<uint32_t>(TOP_K)) {
+                worstIdx = bvh8WorstIdx<TOP_K>(topD2);
+                r2 = topD2[worstIdx];
+                if (r2 == 0.0f) {
+                    hasNode = false;
+                } else {
+                    r2H = roundUpHalf(r2 * 1.005f + 1.0e-6f);
+                }
             }
         }
-        uint32_t curLvl = edgeU.numLevels - 1u;
-        uint32_t curIdx = 0u;
-        bool hasNode = active;
 
         while (hasNode) {
             const Bvh8Node nd = edgeNodes[edgeU.levelOffset[curLvl] + curIdx];
@@ -716,6 +762,7 @@ __global__ void bvh8_query_both_kernel(
                     const uint32_t skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
                 }
+                if (hasWarm && mask != 0u) bvh8ClearWarmSlots<TOP_K>(mask, pBase, topSlot);
                 if (mask != 0u) {
                     bool adjLoaded = false;
                     uint4 u0a0 = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
@@ -746,6 +793,7 @@ __global__ void bvh8_query_both_kernel(
                         );
                         if (isAdjE && d2 >= LOCAL_CREASE_R2) continue;
                         if (d2 < r2) {
+                            topChanged = true;
                             if (topCnt < static_cast<uint32_t>(TOP_K)) {
                                 topId[topCnt] = ov.z;
                                 topSlot[topCnt] = pBase + c;
@@ -806,9 +854,12 @@ __global__ void bvh8_query_both_kernel(
         }
 
         uint32_t baseSlot = 0u;
-        if (active && prevEe) {
-            uint32_t* pv = prevEe + static_cast<size_t>(qIdx) * TOP_K;
-            for (int i = 0; i < TOP_K; ++i) pv[i] = (static_cast<uint32_t>(i) < topCnt) ? topSlot[i] : INVALID_ID;
+        if (active && prevEe && (topChanged || topCnt != prevCnt)) {
+            const size_t eeStride = static_cast<size_t>(edgeU.primCount);
+            for (uint32_t i = 0u; i < topCnt; ++i) prevEe[static_cast<size_t>(i) * eeStride + qIdx] = topSlot[i];
+            if (topCnt < static_cast<uint32_t>(TOP_K)) {
+                prevEe[static_cast<size_t>(topCnt) * eeStride + qIdx] = INVALID_ID;
+            }
         }
         warpReserveSlots(topCnt, pairCounts + 1, baseSlot);
         for (uint32_t i = 0u; i < topCnt; ++i) {
