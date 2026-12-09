@@ -46,7 +46,7 @@ Official tables are **1 table per backend (3 methods × 3 tiers = 9 rows each)**
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.815 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.339 ms** | 99.9% | 99.7% | 99.7% | 99.1% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **3.866 ms** | 99.9% | 99.7% | 99.7% | 99.0% | PASS |
 | `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
@@ -70,7 +70,7 @@ Official tables are **1 table per backend (3 methods × 3 tiers = 9 rows each)**
 > **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and **`meshlet-knn`** on Metal & CUDA). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
 *Open challenges right now (Suite v3 — 12 scenes; **perf/recall bar:** always-on recall improvements should stay within `≤ 1–5%` runtime cost, otherwise keep the fast mode default or gate behind a budget flag):*
-- **ST-kNN hackers:** `st-knn (s=2)` hits **99.9% VT / 99.7% EE** (`99.7% / 99.1%` Top-4; `s=1`: **100.0% VT / 99.7% EE**) across all 12 scenes at **`3.98 ms`** on M5 / **`4.23 ms`** on T4 — push native Metal/CUDA `st-knn` under **`2.5 ms`** (e.g., cooperative 4-thread-per-query SIMD/warp execution as in PR #56!) without losing recall!
+- **ST-kNN hackers:** `st-knn (s=2)` hits **99.9% VT / 99.7% EE** (`99.7% / 99.1%` Top-4; `s=1`: **100.0% VT / 99.7% EE**) across all 12 scenes at **`3.98 ms`** on M5 / **`3.87 ms`** on T4 (`0.60 ms` on RTX 5090 after PR #80's 4-lane sub-warp propagation!) — add a tunable Tier 3 (`≥ 95%`) fast budget mode and/or push Tier 2 under **`2.5 ms`** on M5/T4!
 - **Meshlet-kNN hackers:** `meshlet-knn (s=6)` now runs on both **Metal (`2.50 ms`, M5)** and **CUDA (`2.11 ms`, T4 — 2.0× faster than `st-knn s=2`!)** at **`99.9%` VT / `99.0%` EE** crit — push EE recall past `99.5%` **without sacrificing speed (`≤ 5%` cost or configurable budget)**, and/or cut discovery cost under `1.8 ms`!
 - **BVH8 hackers:** `bvh8 (exact, s=1)` is down to **`5.72 ms`** on M5 / **`6.43 ms`** on T4 — push it under **`5.0 ms`** on M5 across all 12 scenes while preserving `100.0%` recall!
 - **Shared Core (`core/` & `fcd_gpu_common.h`):** Both Metal and CUDA now share `core/src/collision_mesh.cpp`, `core/include/fcd_core.h`, and `Sources/FastCollision/Resources/fcd_gpu_common.h` (`FcdStTop4`, `FcdStVtTop4`, geometry math, reservoir sampling) to eliminate backend drift.

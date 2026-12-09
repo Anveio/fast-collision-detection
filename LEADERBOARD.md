@@ -42,13 +42,13 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.815 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.339 ms** | 99.9% | 99.7% | 99.7% | 99.1% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **3.866 ms** | 99.9% | 99.7% | 99.7% | 99.0% | PASS |
 | `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.319 ms** | 99.9% | 99.0% | 99.4% | 97.5% | PASS |
 
-*(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `5.455 ms`, `100.0% VT / 99.7% EE` Crit, `99.9% / 99.2%` Top-4.)*
+*(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `4.602 ms`, `100.0% VT / 99.7% EE` Crit, `99.9% / 99.2%` Top-4.)*
 
 ---
 
@@ -88,5 +88,5 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 ## See Also
 - **[README.md](README.md)** — quickstart, APIs, and open challenges
-- **[AUTHORS.md](AUTHORS.md)** — all 23 paper co-authors & PR credits
+- **[AUTHORS.md](AUTHORS.md)** — all 24 paper co-authors & PR credits
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — 3-tier rules & submission checklist
