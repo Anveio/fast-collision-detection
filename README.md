@@ -29,23 +29,23 @@ Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatia
 #### Apple M5 (Metal, `bash scripts/score.sh` — Suite v3, 12 scenes)
 | Category | Backend | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **6.008 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Hillclimb | `bvh8 (amort, s=2)` | **5.182 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **4.504 ms** | 99.9% | 99.6% | 99.7% | 98.5% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **5.043 ms** | 100.0% | 99.6% | 99.9% | 98.6% | 0.31x | PASS |
-| Challenger | `meshlet-knn (s=6)` (Metal only, PR #58) | **2.169 ms** | 99.9% | 97.2% | 99.4% | 93.4% | 0.30x | PASS |
-| Reference | `grid-hash (exact)` | **31.476 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
+| Hillclimb | `bvh8 (exact, s=1)` | **5.717 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (amort, s=2)` | **4.777 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **4.118 ms** | 99.9% | 99.6% | 99.7% | 98.4% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **4.745 ms** | 100.0% | 99.6% | 99.9% | 98.6% | 0.31x | PASS |
+| Challenger | `meshlet-knn (s=6)` (Metal only, PR #58+) | **2.590 ms** | 99.9% | 98.9% | 99.4% | 97.4% | 0.31x | PASS |
+| Reference | `grid-hash (exact)` | **31.054 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
 
 *(External Suite v2 9-scene Metal references on Apple M5: `Metal Hardware RT` [`baselines/metal_rt/`] **42.280 ms**, `BVTT Front Tracking` [`baselines/bvtt_front/`, Tang et al. style] **64.675 ms**, vs. `st-knn (hash s=2)` **2.465 ms** on the same 9 scenes.)*
 
 #### NVIDIA Tesla T4 (CUDA, `bash scripts/score_cuda.sh --device-only` — Suite v3, 12 scenes)
 | Category | Backend | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **7.044 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Hillclimb | `bvh8 (amort, s=2)` | **6.097 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **4.762 ms** | 99.9% | 99.6% | 99.7% | 98.5% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **5.939 ms** | 100.0% | 99.6% | 99.9% | 98.6% | 0.31x | PASS |
-| Reference | `grid-hash (exact)` | **25.958 ms** | 99.7% | 99.1% | 99.8% | 99.3% | 0.31x | PASS |
+| Hillclimb | `bvh8 (exact, s=1)` | **6.052 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
+| Hillclimb | `bvh8 (amort, s=2)` | **5.268 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
+| Hillclimb | `st-knn (hash s=2)` | **4.194 ms** | 99.9% | 99.6% | 99.7% | 98.5% | 0.31x | PASS |
+| Hillclimb | `st-knn (hash s=1)` | **5.271 ms** | 100.0% | 99.6% | 99.9% | 98.6% | 0.31x | PASS |
+| Reference | `grid-hash (exact)` | **25.320 ms** | 99.7% | 99.1% | 99.8% | 99.3% | 0.31x | PASS |
 | Reference | `Newton / Warp` (default `16/32` slots, PR #68) | **33.781 ms*** | 68.8% | 87.9% | 72.0% | 90.5% | 3923x | FAIL |
 | Reference | `Newton / Warp` (overflow-free `201/351` slots) | **34.832 ms*** | 100.0% | 100.0% | 100.0% | 99.8% | 3923x | REF |
 | Reference | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`, 9 scenes, T4) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
