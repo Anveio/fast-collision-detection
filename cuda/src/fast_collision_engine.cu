@@ -94,6 +94,7 @@ public:
     uint32_t hashBuckets = 16384;
     uint32_t stepCounter = 0;
     uint32_t bvhDetectCount = 0;
+    uint32_t lastBvhDetectStep = 0;
 
     // Static topology buffers
     uint32_t* d_faces = nullptr;
@@ -483,9 +484,18 @@ public:
 
         if (config.backend == FCD_BACKEND_BVH8) {
             const uint32_t stride = std::max<uint32_t>(1u, config.bvh_stride);
-            const bool doBvh = (stepCounter % stride) == 0u;
+            const uint32_t step = stepCounter;
+            const bool doBvh = (step % stride) == 0u;
             ++stepCounter;
             if (!doBvh) return 0;
+
+            // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
+            // After a detour through another backend its saved positions are many steps old,
+            // so this detection starts cold like the first one.
+            if (bvhDetectCount > 0u && step - lastBvhDetectStep != stride) {
+                bvhDetectCount = 0u;
+            }
+            lastBvhDetectStep = step;
 
             const uint32_t curBvhDetect = bvhDetectCount++;
             const bool bvhPing = (curBvhDetect & 1u) == 0u;

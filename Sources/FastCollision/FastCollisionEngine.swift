@@ -215,6 +215,7 @@ public final class FastCollisionEngine {
 
     public private(set) var stepCounter: UInt32 = 0
     private var bvhDetectCount: UInt32 = 0
+    private var lastBvhDetectStep: UInt32 = 0
 
     private struct Bvh8Buffers {
         let faceVerts: MTLBuffer
@@ -537,9 +538,18 @@ public final class FastCollisionEngine {
 
         if config.backend == .bvh8 {
             let stride = max(1, config.bvhStride)
-            let doBvh = (Int(stepCounter) % stride) == 0
+            let step = stepCounter
+            let doBvh = (Int(step) % stride) == 0
             stepCounter &+= 1
             if !doBvh { return false }
+
+            // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
+            // After a detour through another backend its saved positions are many steps old,
+            // so this detection starts cold like the first one.
+            if bvhDetectCount > 0 && step &- lastBvhDetectStep != UInt32(stride) {
+                bvhDetectCount = 0
+            }
+            lastBvhDetectStep = step
 
             let bvh = bvh8Buffers
             let curDetect = bvhDetectCount
