@@ -584,7 +584,7 @@ public final class FastCollisionEngine {
                 useAAsInput.toggle()
             }
 
-            let sweptRanges = predictScale > 0 ? bvh8SweptRanges : bufBvh8FastFlag
+            let sweptRanges = bvh8FaceU.predictScale > 0 ? bvh8SweptRanges : bufBvh8FastFlag
             let qTgSize = 128
             var vtTgCount = UInt32((v + qTgSize - 1) / qTgSize)
             let eeTgCount = (e + qTgSize - 1) / qTgSize

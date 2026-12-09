@@ -732,7 +732,7 @@ kernel void st_prop_ee(
 
             // Center-to-tip first-frame crossing recovery on empty long edges
             if (freshProbe && longEdge && top.id0 == INVALID_ID) {
-                const float3 midpoint = (p0 + p1) * (0.5f * u.invCellSize);
+                const float3 midpoint = (p0 + p1) * (0.5f * u.invHashCell);
                 int3 home = int3(floor(midpoint));
                 for (uint j = 1u; j < 27u && top.id0 == INVALID_ID; ++j) {
                     int3 digit = int3(j % 3u, (j / 3u) % 3u, j / 9u);
