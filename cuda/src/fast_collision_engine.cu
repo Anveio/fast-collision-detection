@@ -128,6 +128,7 @@ public:
     Bvh8CudaParams bvh8EdgeU{};
     uint4*    d_bvh8FaceVerts = nullptr;
     uint4*    d_bvh8EdgeVerts = nullptr;
+    uint4*    d_bvh8EdgeChildMaxIDs = nullptr;
     uint32_t* d_bvh8VertOrder = nullptr;
     Bvh8Node* d_bvh8FaceNodes = nullptr;
     Bvh8Node* d_bvh8EdgeNodes = nullptr;
@@ -282,12 +283,21 @@ public:
             faceVerts[k] = make_uint4(mesh.faces[fid * 3 + 0], mesh.faces[fid * 3 + 1], mesh.faces[fid * 3 + 2], fid);
         }
         const auto edgeOrder = CollisionMesh::buildBvh8Order(edgeCentroids, edgeComps, static_cast<int>(bvh8EdgeU.numLevels));
-        std::vector<uint4> edgeVerts(e);
+        // Append two uint4s per leaf storing the 8 original edge IDs (0-padded; 0 can never own > origE).
+        const uint32_t idVectors = 2u * bvh8EdgeU.levelCount[0];
+        std::vector<uint4> edgeVerts(static_cast<size_t>(e) + idVectors, make_uint4(0u, 0u, 0u, 0u));
         std::vector<uint32_t> slotForEdge(e);
         for (uint32_t k = 0; k < e; ++k) {
             const uint32_t eid = edgeOrder[k];
             slotForEdge[eid] = k;
             edgeVerts[k] = make_uint4(mesh.edges[eid * 2 + 0], mesh.edges[eid * 2 + 1], eid, 0u);
+            uint4& idVec = edgeVerts[static_cast<size_t>(e) + (k >> 2u)];
+            switch (k & 3u) {
+                case 0u: idVec.x = eid; break;
+                case 1u: idVec.y = eid; break;
+                case 2u: idVec.z = eid; break;
+                default: idVec.w = eid; break;
+            }
         }
         // Earliest BVH slot containing a higher mesh edge ID (same layout as Metal).
         uint32_t firstCandidate = e;
@@ -296,11 +306,39 @@ public:
             edgeVerts[slot].w = firstCandidate;
             firstCandidate = std::min(firstCandidate, slot);
         }
+        // Per-internal-node max original edge ID for each of its 8 children (PR #41 parity with Metal).
+        std::vector<uint32_t> childMaxFlat;
+        {
+            std::vector<uint32_t> curMax(edgeOrder.begin(), edgeOrder.end());
+            for (uint32_t lvl = 1u; lvl < bvh8EdgeU.numLevels; ++lvl) {
+                std::vector<uint32_t> nextMax(bvh8EdgeU.levelCount[lvl - 1u], 0u);
+                for (size_t slot = 0; slot < curMax.size(); ++slot) {
+                    const size_t parent = slot >> 3u;
+                    if (curMax[slot] > nextMax[parent]) nextMax[parent] = curMax[slot];
+                }
+                childMaxFlat.insert(childMaxFlat.end(), nextMax.begin(), nextMax.end());
+                const size_t pad = static_cast<size_t>(8u) * bvh8EdgeU.levelCount[lvl] - nextMax.size();
+                childMaxFlat.insert(childMaxFlat.end(), pad, 0u);
+                curMax.swap(nextMax);
+            }
+        }
+        const size_t childMaxVecs = std::max<size_t>(1u, (childMaxFlat.size() + 3u) / 4u);
+        std::vector<uint4> edgeChildMaxIDs(childMaxVecs, make_uint4(0u, 0u, 0u, 0u));
+        for (size_t i = 0; i < childMaxFlat.size(); ++i) {
+            uint4& v4 = edgeChildMaxIDs[i >> 2u];
+            switch (i & 3u) {
+                case 0u: v4.x = childMaxFlat[i]; break;
+                case 1u: v4.y = childMaxFlat[i]; break;
+                case 2u: v4.z = childMaxFlat[i]; break;
+                default: v4.w = childMaxFlat[i]; break;
+            }
+        }
         const int vOrderLevels = std::max(1, static_cast<int>(std::ceil(std::log(static_cast<double>(std::max<uint32_t>(1u, (v + 7u) / 8u))) / std::log(8.0))) + 1);
         const auto vertOrder = CollisionMesh::buildBvh8Order(vertCentroids, mesh.compIds, vOrderLevels);
 
         d_bvh8FaceVerts = uploadDevice(faceVerts);
         d_bvh8EdgeVerts = uploadDevice(edgeVerts);
+        d_bvh8EdgeChildMaxIDs = uploadDevice(edgeChildMaxIDs);
         d_bvh8VertOrder = uploadDevice(vertOrder);
         d_bvh8FaceNodes = allocZeroDevice<Bvh8Node>(std::max<uint32_t>(1u, fTotalNodes));
         d_bvh8EdgeNodes = allocZeroDevice<Bvh8Node>(std::max<uint32_t>(1u, eTotalNodes));
@@ -401,6 +439,7 @@ public:
         cudaFree(d_stDoHashFlag);
         cudaFree(d_bvh8FaceVerts);
         cudaFree(d_bvh8EdgeVerts);
+        cudaFree(d_bvh8EdgeChildMaxIDs);
         cudaFree(d_bvh8VertOrder);
         cudaFree(d_bvh8FaceNodes);
         cudaFree(d_bvh8EdgeNodes);
@@ -517,7 +556,7 @@ public:
             const cudaError_t err = launchBvh8(
                 bvh8FaceU, bvh8EdgeU, bvhTopK,
                 d_pos, prevPos4, curPos4, d_bvh8PredPos4, d_bvh8FastFlag, d_bvh8VertOrder,
-                d_bvh8FaceVerts, d_bvh8EdgeVerts, d_vertAdj8,
+                d_bvh8FaceVerts, d_bvh8EdgeVerts, d_bvh8EdgeChildMaxIDs, d_vertAdj8,
                 d_bvh8FaceNodes, d_bvh8EdgeNodes,
                 d_bvh8FaceScratchA, d_bvh8FaceScratchB,
                 d_bvh8EdgeScratchA, d_bvh8EdgeScratchB,
@@ -526,6 +565,10 @@ public:
                 targetStream
             );
             return cudaOk(err) ? 1 : -1;
+        }
+
+        if (config.backend == FCD_BACKEND_MESHLET_KNN) {
+            return -1; // meshlet-knn is currently Metal-only
         }
 
         if (config.backend == FCD_BACKEND_GRID_HASH) {

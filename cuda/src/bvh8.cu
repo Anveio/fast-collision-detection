@@ -437,8 +437,9 @@ __device__ __forceinline__ uint32_t bvh8WorstIdx(const float* d) {
     }
 }
 
-__device__ __forceinline__ uint32_t bvh8TestChildren(
-    const Bvh8Node& nd,
+// Stream FP16 child bounds directly via __ldg instead of holding a 96-byte Bvh8Node live in registers (PR #20).
+__device__ __forceinline__ uint32_t bvh8TestChildrenStream(
+    const Bvh8Node* __restrict__ nd,
     __half2 loX, __half2 loY, __half2 loZ,
     __half2 hiX, __half2 hiY, __half2 hiZ,
     __half r2H
@@ -447,16 +448,25 @@ __device__ __forceinline__ uint32_t bvh8TestChildren(
     uint32_t mask = 0u;
     #pragma unroll
     for (int i = 0; i < 4; ++i) {
-        const __half2 gx = __hmax2(__hmax2(__hsub2(nd.minX[i], hiX), __hsub2(loX, nd.maxX[i])), zero2);
-        const __half2 gy = __hmax2(__hmax2(__hsub2(nd.minY[i], hiY), __hsub2(loY, nd.maxY[i])), zero2);
-        const __half2 gz = __hmax2(__hmax2(__hsub2(nd.minZ[i], hiZ), __hsub2(loZ, nd.maxZ[i])), zero2);
+        const __half2 gx = __hmax2(__hmax2(__hsub2(__ldg(&nd->minX[i]), hiX), __hsub2(loX, __ldg(&nd->maxX[i]))), zero2);
+        const __half2 gy = __hmax2(__hmax2(__hsub2(__ldg(&nd->minY[i]), hiY), __hsub2(loY, __ldg(&nd->maxY[i]))), zero2);
+        const __half2 gz = __hmax2(__hmax2(__hsub2(__ldg(&nd->minZ[i]), hiZ), __hsub2(loZ, __ldg(&nd->maxZ[i]))), zero2);
         const __half2 d2 = __hfma2(gx, gx, __hfma2(gy, gy, __hmul2(gz, gz)));
-        const __half d0 = __low2half(d2);
-        const __half d1 = __high2half(d2);
-        if (__hle(d0, r2H)) mask |= (1u << (i * 2));
-        if (__hle(d1, r2H)) mask |= (1u << (i * 2 + 1));
+        if (__hle(__low2half(d2), r2H))  mask |= (1u << (i * 2));
+        if (__hle(__high2half(d2), r2H)) mask |= (1u << (i * 2 + 1));
     }
     return mask;
+}
+
+__device__ __forceinline__ uint32_t bvh8MaskGreater8(uint4 lo, uint4 hi, uint32_t threshold) {
+    return (lo.x > threshold ? 1u : 0u)
+         | (lo.y > threshold ? 2u : 0u)
+         | (lo.z > threshold ? 4u : 0u)
+         | (lo.w > threshold ? 8u : 0u)
+         | (hi.x > threshold ? 16u : 0u)
+         | (hi.y > threshold ? 32u : 0u)
+         | (hi.z > threshold ? 64u : 0u)
+         | (hi.w > threshold ? 128u : 0u);
 }
 
 // Clear leaf bits for primitives already seeded into topSlot during warm start.
@@ -490,6 +500,7 @@ __global__ void bvh8_query_both_kernel(
     const uint32_t* __restrict__ vertOrder,
     const uint4* __restrict__ faceVertsOrdered,
     const uint4* __restrict__ edgeVertsOrdered,
+    const uint4* __restrict__ edgeChildMaxIDs,
     const Bvh8Node* __restrict__ faceNodes,
     const Bvh8Node* __restrict__ edgeNodes,
     uint32_t* __restrict__ pairCounts,
@@ -583,8 +594,7 @@ __global__ void bvh8_query_both_kernel(
         }
 
         while (hasNode) {
-            const Bvh8Node nd = faceNodes[faceU.levelOffset[curLvl] + curIdx];
-            uint32_t mask = bvh8TestChildren(nd, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+            uint32_t mask = bvh8TestChildrenStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loX, loY, loZ, hiX, hiY, hiZ, r2H);
 
             if (curLvl == 0u) {
                 const uint32_t pBase = curIdx << 3u;
@@ -764,14 +774,19 @@ __global__ void bvh8_query_both_kernel(
         }
 
         while (hasNode) {
-            const Bvh8Node nd = edgeNodes[edgeU.levelOffset[curLvl] + curIdx];
-            uint32_t mask = bvh8TestChildren(nd, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+            const uint32_t nodeIdx = edgeU.levelOffset[curLvl] + curIdx;
+            uint32_t mask = bvh8TestChildrenStream(edgeNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
 
             if (curLvl == 0u) {
                 const uint32_t pBase = curIdx << 3u;
                 if (firstCandidate > pBase) {
                     const uint32_t skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
+                }
+                if (mask != 0u) {
+                    // Reject backward and padded slots before loading candidate endpoints (PR #46).
+                    const uint4* leafIDs = edgeVertsOrdered + edgeU.primCount + curIdx * 2u;
+                    mask &= bvh8MaskGreater8(__ldg(leafIDs), __ldg(leafIDs + 1), origE);
                 }
                 if (hasWarm && mask != 0u) bvh8ClearWarmSlots<TOP_K>(mask, pBase, topSlot);
                 if (mask != 0u) {
@@ -784,8 +799,6 @@ __global__ void bvh8_query_both_kernel(
                         const uint32_t c = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
                         mask &= (mask - 1u);
                         const uint4 ov = __ldg(edgeVertsOrdered + pBase + c);
-                        // Rank contacts for the lower mesh edge ID, independent of BVH order.
-                        if (ov.z <= origE) continue;
                         const uint32_t v0 = ov.x, v1 = ov.y;
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                         if (!adjLoaded) {
@@ -839,6 +852,12 @@ __global__ void bvh8_query_both_kernel(
                 if (minChild > cBase) {
                     const uint32_t skip = min(8u, minChild - cBase);
                     mask &= (0xFFu << skip);
+                }
+                if (mask != 0u) {
+                    // Discard subtrees whose largest original edge ID cannot own a pair with origE (PR #41).
+                    const uint32_t internalIdx = nodeIdx - edgeU.levelCount[0];
+                    const uint4* maxIDs = edgeChildMaxIDs + internalIdx * 2u;
+                    mask &= bvh8MaskGreater8(__ldg(maxIDs), __ldg(maxIDs + 1), origE);
                 }
                 if (mask != 0u) {
                     const uint32_t nextLvl = curLvl - 1u;
@@ -901,6 +920,7 @@ cudaError_t launchBvh8(
     const uint32_t* d_vertOrder,
     const uint4* d_faceVertsOrdered,
     const uint4* d_edgeVertsOrdered,
+    const uint4* d_edgeChildMaxIDs,
     const uint4* d_vertAdj8,
     Bvh8Node* d_faceNodes,
     Bvh8Node* d_edgeNodes,
@@ -965,7 +985,7 @@ cudaError_t launchBvh8(
     #define LAUNCH_BVH8_Q(K, QP, FF, PVT, PEE) \
         bvh8_query_both_kernel<K><<<totalBlocks, qTgSize, 0, stream>>>( \
             faceU, edgeU, vtTgCount, QP, d_vertOrder, \
-            d_faceVertsOrdered, d_edgeVertsOrdered, d_faceNodes, d_edgeNodes, \
+            d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
             d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE)
 
     switch (bvhTopK) {

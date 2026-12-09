@@ -180,6 +180,7 @@ cudaError_t launchBvh8(
     const uint32_t* d_vertOrder,
     const uint4* d_faceVertsOrdered,
     const uint4* d_edgeVertsOrdered,
+    const uint4* d_edgeChildMaxIDs,
     const uint4* d_vertAdj8,
     Bvh8Node* d_faceNodes,
     Bvh8Node* d_edgeNodes,

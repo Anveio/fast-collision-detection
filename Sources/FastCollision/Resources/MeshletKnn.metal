@@ -967,7 +967,7 @@ inline void msTestEeQuad(
 }
 
 inline void msExpandEdgeWings(
-    uint wingLim, thread const QueryEdge& qe, uint edgeCount, uint vertexCount,
+    uint wingLim, uint stepIdx, thread const QueryEdge& qe, uint edgeCount, uint vertexCount,
     device const uint4* reordEdgeAdj4, device const uint4* reordEdgeInfo,
     device const float4* pos4, device const MeshletDirectNeighbors* reordVertAdj8,
     thread Top4& top
@@ -978,6 +978,20 @@ inline void msExpandEdgeWings(
         (top.b2 != MS_INVALID_ID) ? (top.b2 & MS_ID_MASK) : MS_INVALID_ID,
         (top.b3 != MS_INVALID_ID) ? (top.b3 & MS_ID_MASK) : MS_INVALID_ID
     );
+    if (wingLim == 2u) {
+        // Split expansion (PR #63): always expand closest entry + one rotating other live Top-4 entry.
+        uint rot = 1u + (stepIdx % 3u);
+        uint p0 = pids.x;
+        uint p1 = msLane4(pids, rot);
+        if (p1 >= edgeCount) p1 = pids.y;
+        if (p0 < edgeCount) {
+            msTestEeQuad(reordEdgeAdj4[p0], 4u, qe, edgeCount, vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+        }
+        if (p1 < edgeCount && p1 != p0) {
+            msTestEeQuad(reordEdgeAdj4[p1], 4u, qe, edgeCount, vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+        }
+        return;
+    }
     for (uint pi = 0u; pi < wingLim; pi++) {
         uint pid = msLane4(pids, pi);
         if (pid < edgeCount) {
@@ -1098,8 +1112,8 @@ kernel void ms_query_ee(
                 }
 
                 msTop4PromoteTop2(top);
-                uint wingLim = (vCnt > 0u) ? 4u : ((top.worst >= 0.25f * r2) ? 2u : 1u);
-                msExpandEdgeWings(wingLim, qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeInfo, pos4, reordVertAdj8, top);
+                uint wingLim = (vCnt > 0u) ? 4u : 2u;
+                msExpandEdgeWings(wingLim, u.stepIdx, qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeInfo, pos4, reordVertAdj8, top);
                 msTop4PromoteBest(top);
                 eeTop4Out[re] = uint4(top.b0, top.b1, top.b2, top.b3);
                 doEmit = true;
@@ -1169,14 +1183,14 @@ kernel void ms_reuse_ee(
                 msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
                 if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
 
-                // Current-step VT faces (top-1 for fine edges; top-2 for long edges + virtual samples)
+                // Current-step VT faces (top-2 for all edges + virtual samples)
                 uint totalQ = 2u + (hasVirt ? min(vCnt, 32u) : 0u);
-                uint fLim = (vCnt > 0u) ? 2u : 1u;
+                uint fLim = 2u;
                 uint prevF = MS_INVALID_ID;
                 for (uint qi = 0u; qi < totalQ; qi++) {
                     uint4 vts;
-                    if (qi == 0u)      vts = (vCnt > 0u) ? (vtTop4Slot[u0] & MS_ID_MASK) : uint4(vt0x, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
-                    else if (qi == 1u) vts = (vCnt > 0u) ? (vtTop4Slot[u1] & MS_ID_MASK) : uint4(vt1x, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
+                    if (qi == 0u)      vts = vtTop4Slot[u0] & MS_ID_MASK;
+                    else if (qi == 1u) vts = vtTop4Slot[u1] & MS_ID_MASK;
                     else {
                         uint sv = vBase + (qi - 2u);
                         if (sv >= u.totalQueryCount) break;
@@ -1198,13 +1212,32 @@ kernel void ms_reuse_ee(
                     }
                 }
 
-                msTop4PromoteBest(top);
+                // Topological neighbor propagation (ST-kNN Graph-JFA): pull rotating top-2 from adjacent edges.
+                uint4 adjE = reordEdgeAdj4[re];
+                uint secSlot = 1u + (u.stepIdx % 3u);
+                for (uint k = 0u; k < 4u; k++) {
+                    uint ne = msLane4(adjE, k);
+                    if (ne >= u.edgeCount) continue;
+                    uint4 nOwn = eeTop4In[ne];
+                    if (nOwn.x == MS_INVALID_ID) continue;
+                    uint c0 = nOwn.x & MS_ID_MASK;
+                    msTestEeCand(qe, c0, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
+                                 reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+                    uint rawSec = msLane4(nOwn, secSlot);
+                    if (rawSec == MS_INVALID_ID) rawSec = nOwn.y;
+                    if (rawSec != MS_INVALID_ID) {
+                        msTestEeCand(qe, rawSec & MS_ID_MASK, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
+                                     reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+                    }
+                }
+
+                msTop4PromoteTop2(top);
                 if (simdN1 < u.edgeCount && (vCnt > 0u || top.worst == r2 || top.d0 < 0.72f * r2)) {
                     msTestEeCand(qe, simdN1, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
                                  reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
                 }
                 if (vCnt > 0u || top.d0 < 0.72f * r2) {
-                    msExpandEdgeWings((vCnt > 0u) ? 4u : 1u, qe, u.edgeCount, u.vertexCount,
+                    msExpandEdgeWings((vCnt > 0u) ? 4u : 2u, u.stepIdx, qe, u.edgeCount, u.vertexCount,
                                       reordEdgeAdj4, reordEdgeInfo, pos4, reordVertAdj8, top);
                 }
 
