@@ -189,7 +189,7 @@
     <div class="abstract">
       <strong>Motivation.</strong>
       Real-time cloth and thin-shell solvers run multiple small substeps per frame (e.g., 5 substeps at 60 Hz, &Delta;<em>t</em> = 1/300 s), yet standard broad-phase structures (BVH, LBVH, exact spatial hashes) discard all state and solve a full global spatial search from scratch on every substep.
-      Because mesh motion between substeps is continuous and bounded, exact single-frame 100% recall is unnecessary for penetration-free physics: a fixed-budget <em>spatio-temporal top-K</em> filter that carries persistent nearest candidates across time, propagates discoveries along mesh topology, samples space via a face-only lossy rotating hash with GPU CFL self-healing, and derives edge&ndash;edge candidates from endpoint VT faces plus owner-side interior probes achieves <strong>O(1) bounded work per primitive</strong>, hits <strong>99.8% VT / 99.5&ndash;99.6% EE critical recall</strong> across our 12-scene Suite v3 benchmark, and runs <strong>1.6&times;&ndash;2.0&times; faster</strong> than a warm-started 8-wide FP16 GPU BVH8 on Apple M5 and NVIDIA Tesla T4 (and <strong>7&times;&ndash;65&times; faster</strong> than uniform-grid, hardware-RT, BVTT-front, and LBVH baselines).
+      Because mesh motion between substeps is continuous and bounded, exact single-frame 100% recall is unnecessary for penetration-free physics: a fixed-budget <em>spatio-temporal top-K</em> filter that carries persistent nearest candidates across time, propagates discoveries along mesh topology, samples space via a face-only lossy rotating hash with GPU CFL self-healing, and derives edge&ndash;edge candidates from endpoint VT faces plus owner-side interior probes achieves <strong>O(1) bounded work per primitive</strong>, hits <strong>99.9% VT / 99.6% EE critical recall</strong> (<strong>100.0% VT</strong> at <em>s</em>=1) across our 12-scene Suite v3 benchmark, and runs <strong>1.5&times;&ndash;1.8&times; faster</strong> than a warm-started 8-wide FP16 GPU BVH8 on Apple M5 and NVIDIA Tesla T4 (and <strong>5.5&times;&ndash;65&times; faster</strong> than uniform-grid, hardware-RT, Newton/Warp, BVTT-front, and LBVH baselines).
     </div>
 
     <h2>1. General Formulation</h2>
@@ -583,8 +583,8 @@
         </tr>
         <tr class="sum">
           <td>Suite v3 Performance (12-Scene Sum)</td>
-          <td><strong>ST-kNN (<span class="mono">s=2</span>):</strong> M5 <span class="mono">4.428 ms</span> (99.8% VT / 99.5% EE crit, 99.6% / 98.1% Top-4) &nbsp;|&nbsp; T4 <span class="mono">4.604 ms</span> (99.8% VT / 99.6% EE crit, 99.7% / 98.2% Top-4)</td>
-          <td><strong>1.6&times;&ndash;2.0&times; faster</strong> than warm-started exact BVH8 (M5 <span class="mono">6.957 ms</span>, T4 <span class="mono">8.875 ms</span>)</td>
+          <td><strong>ST-kNN (<span class="mono">s=2</span>):</strong> M5 <span class="mono">4.413 ms</span> (99.9% VT / 99.6% EE crit, 99.7% / 98.4% Top-4) &nbsp;|&nbsp; T4 <span class="mono">4.762 ms</span> (99.9% VT / 99.6% EE crit, 99.7% / 98.5% Top-4) &nbsp;|&nbsp; L40 Warp <span class="mono">0.651 ms</span></td>
+          <td><strong>1.5&times;&ndash;1.8&times; faster</strong> than warm-started exact BVH8 (M5 <span class="mono">7.952 ms</span>, T4 <span class="mono">7.044 ms</span>); <strong>18&times; faster</strong> than overflow-free Newton/Warp</td>
         </tr>
       </tbody>
     </table>
