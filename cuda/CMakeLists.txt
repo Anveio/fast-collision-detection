@@ -48,6 +48,7 @@ add_library(FastCollisionCUDA SHARED
     src/st_knn.cu
     src/bvh8.cu
     src/grid_hash.cu
+    src/meshlet_knn.cu
     src/fast_collision_engine.cu
     $<$<BOOL:${WIN32}>:src/fast_collision_cuda.def>
 )

@@ -360,6 +360,13 @@ def edge_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], edges: wp
     if own[0] >= 0:
         candidate = select_eight(edge_neighbors[own[0]], (lane + epoch) & 7)
         ids, distances = evaluate_edge(edge_id, edge, p, q, ring0, ring1, candidate, positions, edges, ids, distances, reverse, new_phase, (edge_id + lane + 40 + epoch) & 3, scatter)
+        # Split Top-4 wing expansion (PR #63): also expand one rotating secondary live entry.
+        sec_seed = select_four(own, 1 + epoch % 3)
+        if sec_seed < 0:
+            sec_seed = own[1]
+        if sec_seed >= 0 and sec_seed != own[0]:
+            candidate = select_eight(edge_neighbors[sec_seed], (lane + epoch + 4) & 7)
+            ids, distances = evaluate_edge(edge_id, edge, p, q, ring0, ring1, candidate, positions, edges, ids, distances, reverse, new_phase, (edge_id + lane + 42 + epoch) & 3, scatter)
     if own[3] < 0 and ((epoch & 1) == 0 or motion[0] == epoch):
         for index_round in range(6):
             index = lane + 4 * index_round

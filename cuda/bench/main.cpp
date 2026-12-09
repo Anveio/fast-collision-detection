@@ -747,11 +747,12 @@ int main(int argc, char** argv) {
 
     const auto scenarios = makeScenarios();
     std::vector<AlgoSpec> algoSpecs = {
-        {"bvh8 (exact, s=1)", FCD_BACKEND_BVH8,      2u, 1u},
-        {"bvh8 (amort, s=2)", FCD_BACKEND_BVH8,      2u, 2u},
-        {"st-knn (hash s=2)", FCD_BACKEND_ST_KNN,    2u, 1u},
-        {"st-knn (hash s=1)", FCD_BACKEND_ST_KNN,    1u, 1u},
-        {"grid-hash (exact)", FCD_BACKEND_GRID_HASH, 1u, 1u},
+        {"bvh8 (exact, s=1)", FCD_BACKEND_BVH8,        2u, 1u},
+        {"bvh8 (amort, s=2)", FCD_BACKEND_BVH8,        2u, 2u},
+        {"st-knn (hash s=2)", FCD_BACKEND_ST_KNN,      2u, 1u},
+        {"st-knn (hash s=1)", FCD_BACKEND_ST_KNN,      1u, 1u},
+        {"meshlet-knn (s=6)", FCD_BACKEND_MESHLET_KNN, 1u, 1u},
+        {"grid-hash (exact)", FCD_BACKEND_GRID_HASH,   1u, 1u},
     };
     if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u}};
     std::vector<AlgoScore> totals(algoSpecs.size());

@@ -2,6 +2,7 @@
 #include "fast_collision_cuda.h"
 #include "collision_mesh.hpp"
 #include "fcd_internal.cuh"
+#include "meshlet_knn.cuh"
 
 #include <algorithm>
 #include <cmath>
@@ -138,6 +139,7 @@ public:
     uint32_t* d_bvh8FastFlag = nullptr;
     uint32_t* d_bvh8PrevVt = nullptr;
     uint32_t* d_bvh8PrevEe = nullptr;
+    uint2*    d_bvh8SweptRanges = nullptr;
     BvhBounds* d_bvh8FaceScratchA = nullptr;
     BvhBounds* d_bvh8FaceScratchB = nullptr;
     BvhBounds* d_bvh8EdgeScratchA = nullptr;
@@ -157,6 +159,9 @@ public:
     uint32_t* d_gridEdgeBlockSums = nullptr;
     uint32_t* d_gridFaceSorted = nullptr;
     uint32_t* d_gridEdgeSorted = nullptr;
+
+    // Meshlet-kNN state (lazily constructed on first use)
+    std::unique_ptr<MeshletKnnCuda> meshletKnn;
 
     // Standalone synchronous buffers + stream + events
     float*    d_standalonePos = nullptr;
@@ -348,6 +353,7 @@ public:
         d_bvh8FastFlag  = allocZeroDevice<uint32_t>(1);
         d_bvh8PrevVt    = allocZeroDevice<uint32_t>(std::max<size_t>(1u, static_cast<size_t>(v) * bvhTopK));
         d_bvh8PrevEe    = allocZeroDevice<uint32_t>(std::max<size_t>(1u, static_cast<size_t>(e) * bvhTopK));
+        d_bvh8SweptRanges = allocZeroDevice<uint2>(std::max<size_t>(1u, static_cast<size_t>(v) + e));
 
         const uint32_t fScratchA = std::max<uint32_t>(1u, (f + 511u) / 512u);
         const uint32_t fScratchB = std::max<uint32_t>(1u, (fScratchA + 511u) / 512u);
@@ -393,7 +399,7 @@ public:
             !d_bvh8FaceVerts || !d_bvh8EdgeVerts || !d_bvh8VertOrder ||
             !d_bvh8FaceNodes || !d_bvh8EdgeNodes ||
             !d_bvh8Pos4A || !d_bvh8Pos4B || !d_bvh8PredPos4 || !d_bvh8FastFlag ||
-            !d_bvh8PrevVt || !d_bvh8PrevEe ||
+            !d_bvh8PrevVt || !d_bvh8PrevEe || !d_bvh8SweptRanges ||
             !d_bvh8FaceScratchA || !d_bvh8FaceScratchB ||
             !d_bvh8EdgeScratchA || !d_bvh8EdgeScratchB ||
             !d_gridFaceHash || !d_gridEdgeHash ||
@@ -449,6 +455,7 @@ public:
         cudaFree(d_bvh8FastFlag);
         cudaFree(d_bvh8PrevVt);
         cudaFree(d_bvh8PrevEe);
+        cudaFree(d_bvh8SweptRanges);
         cudaFree(d_bvh8FaceScratchA);
         cudaFree(d_bvh8FaceScratchB);
         cudaFree(d_bvh8EdgeScratchA);
@@ -501,6 +508,10 @@ public:
         if (d_bvh8PrevVt && d_bvh8PrevEe) {
             cudaMemsetAsync(d_bvh8PrevVt, 0xFF, static_cast<size_t>(mesh.vertexCount) * bvhTopK * sizeof(uint32_t), stream);
             cudaMemsetAsync(d_bvh8PrevEe, 0xFF, static_cast<size_t>(mesh.edgeCount) * bvhTopK * sizeof(uint32_t), stream);
+            cudaStreamSynchronize(stream);
+        }
+        if (meshletKnn) {
+            meshletKnn->reset(stream);
             cudaStreamSynchronize(stream);
         }
     }
@@ -561,14 +572,25 @@ public:
                 d_bvh8FaceScratchA, d_bvh8FaceScratchB,
                 d_bvh8EdgeScratchA, d_bvh8EdgeScratchB,
                 d_counters, d_vtV, d_vtF, d_ee0, d_ee1,
-                d_bvh8PrevVt, d_bvh8PrevEe,
+                d_bvh8PrevVt, d_bvh8PrevEe, d_bvh8SweptRanges,
                 targetStream
             );
             return cudaOk(err) ? 1 : -1;
         }
 
         if (config.backend == FCD_BACKEND_MESHLET_KNN) {
-            return -1; // meshlet-knn is currently Metal-only
+            ++stepCounter;
+            if (!meshletKnn || qR > meshletKnn->builtRadius * 1.5f || qR < meshletKnn->builtRadius * 0.67f) {
+                meshletKnn = std::make_unique<MeshletKnnCuda>(mesh, qR);
+                if (!meshletKnn || !meshletKnn->valid) {
+                    meshletKnn.reset();
+                    return -1;
+                }
+            }
+            const cudaError_t err = meshletKnn->encodeDetect(
+                d_pos, qR, d_vtV, d_vtF, d_ee0, d_ee1, d_counters, maxVt, maxEe, targetStream
+            );
+            return cudaOk(err) ? 1 : -1;
         }
 
         if (config.backend == FCD_BACKEND_GRID_HASH) {

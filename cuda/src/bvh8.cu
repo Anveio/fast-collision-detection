@@ -479,6 +479,28 @@ __device__ __forceinline__ void bvh8ClearWarmSlots(uint32_t& mask, uint32_t pBas
     }
 }
 
+// Each pose already has unique partners for this owner (PR #47). The midpoint output
+// survives the refit, so only endpoint partners absent from its span need slots.
+template <int TOP_K>
+__device__ __forceinline__ uint32_t bvh8RemoveMidpointPartners(
+    uint32_t* ids,
+    uint32_t count,
+    const uint32_t* __restrict__ partners,
+    uint2 span
+) {
+    if (count == 0u || span.y == 0u) return count;
+    uint32_t previous[TOP_K];
+    for (uint32_t i = 0u; i < span.y; ++i) previous[i] = partners[span.x + i];
+    uint32_t kept = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint32_t id = ids[i];
+        bool found = false;
+        for (uint32_t j = 0u; j < span.y; ++j) found |= (previous[j] == id);
+        if (!found) ids[kept++] = id;
+    }
+    return kept;
+}
+
 // ---------- Kernel 3: Fused 8-wide FP16 BVH8 VT + EE Traversal ----------
 // Dynamic levelOffset indexing takes the address of these read-only parameters.
 // Keep them in grid parameter storage instead of making a per-thread local copy.
@@ -511,9 +533,12 @@ __global__ void bvh8_query_both_kernel(
     const uint4* __restrict__ vertAdj8,
     const uint32_t* __restrict__ fastFlag,
     uint32_t* __restrict__ prevVt,
-    uint32_t* __restrict__ prevEe
+    uint32_t* __restrict__ prevEe,
+    uint2* __restrict__ sweptRanges
 ) {
-    if (fastFlag && (*fastFlag == 0u)) return;
+    const bool endpoint = (faceU.predictScale < 0.0f);
+    if (endpoint && fastFlag && (*fastFlag == 0u)) return;
+    const bool midpoint = (faceU.predictScale > 0.0f) && fastFlag && (*fastFlag != 0u);
     const uint32_t tgId = blockIdx.x;
     const uint32_t lid = threadIdx.x;
     const uint32_t tgSize = blockDim.x;
@@ -692,6 +717,9 @@ __global__ void bvh8_query_both_kernel(
                 prevVt[static_cast<size_t>(topCnt) * vtStride + tid] = INVALID_ID;
             }
         }
+        if (active && endpoint && sweptRanges) {
+            topCnt = bvh8RemoveMidpointPartners<TOP_K>(topId, topCnt, vtPairF, sweptRanges[tid]);
+        }
         warpReserveSlots(topCnt, pairCounts + 0, baseSlot);
         for (uint32_t i = 0u; i < topCnt; ++i) {
             const uint32_t s = baseSlot + i;
@@ -699,6 +727,10 @@ __global__ void bvh8_query_both_kernel(
                 vtPairV[s] = v;
                 vtPairF[s] = topId[i];
             }
+        }
+        if (active && midpoint && sweptRanges) {
+            const uint32_t begin = min(baseSlot, faceU.maxPairs);
+            sweptRanges[tid] = make_uint2(begin, min(topCnt, faceU.maxPairs - begin));
         }
     } else {
         const uint32_t qIdx = (tgId - vtTgCount) * tgSize + lid;
@@ -891,6 +923,9 @@ __global__ void bvh8_query_both_kernel(
                 prevEe[static_cast<size_t>(topCnt) * eeStride + qIdx] = INVALID_ID;
             }
         }
+        if (active && endpoint && sweptRanges) {
+            topCnt = bvh8RemoveMidpointPartners<TOP_K>(topId, topCnt, eePair1, sweptRanges[faceU.vertexCount + qIdx]);
+        }
         warpReserveSlots(topCnt, pairCounts + 1, baseSlot);
         for (uint32_t i = 0u; i < topCnt; ++i) {
             const uint32_t s = baseSlot + i;
@@ -898,6 +933,10 @@ __global__ void bvh8_query_both_kernel(
                 eePair0[s] = origE;
                 eePair1[s] = topId[i];
             }
+        }
+        if (active && midpoint && sweptRanges) {
+            const uint32_t begin = min(baseSlot, edgeU.maxPairs);
+            sweptRanges[faceU.vertexCount + qIdx] = make_uint2(begin, min(topCnt, edgeU.maxPairs - begin));
         }
     }
 }
@@ -935,6 +974,7 @@ cudaError_t launchBvh8(
     uint32_t* d_eePair1,
     uint32_t* d_prevVt,
     uint32_t* d_prevEe,
+    uint2* d_sweptRanges,
     cudaStream_t stream
 ) {
     const uint32_t fTg = (faceU.primCount + 511u) / 512u;
@@ -982,22 +1022,24 @@ cudaError_t launchBvh8(
     const uint32_t totalBlocks = vtTgCount + eeTgCount;
 
     const float4* queryPos4 = swept ? d_predPos4 : d_pos4;
-    #define LAUNCH_BVH8_Q(K, QP, FF, PVT, PEE) \
+    const uint32_t* midFastFlag = swept ? d_fastFlag : nullptr;
+    uint2* midRanges = swept ? d_sweptRanges : nullptr;
+    #define LAUNCH_BVH8_Q(K, FU, EU, QP, FF, PVT, PEE, SR) \
         bvh8_query_both_kernel<K><<<totalBlocks, qTgSize, 0, stream>>>( \
-            faceU, edgeU, vtTgCount, QP, d_vertOrder, \
+            FU, EU, vtTgCount, QP, d_vertOrder, \
             d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
-            d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE)
+            d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE, SR)
 
     switch (bvhTopK) {
-        case 4:  LAUNCH_BVH8_Q(4, queryPos4, nullptr, d_prevVt, d_prevEe);  break;
-        case 8:  LAUNCH_BVH8_Q(8, queryPos4, nullptr, d_prevVt, d_prevEe);  break;
-        case 12: LAUNCH_BVH8_Q(12, queryPos4, nullptr, d_prevVt, d_prevEe); break;
-        case 16: LAUNCH_BVH8_Q(16, queryPos4, nullptr, d_prevVt, d_prevEe); break;
+        case 4:  LAUNCH_BVH8_Q(4, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges);  break;
+        case 8:  LAUNCH_BVH8_Q(8, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges);  break;
+        case 12: LAUNCH_BVH8_Q(12, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges); break;
+        case 16: LAUNCH_BVH8_Q(16, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges); break;
         default:
-            if (bvhTopK <= 4)       { LAUNCH_BVH8_Q(4, queryPos4, nullptr, d_prevVt, d_prevEe); }
-            else if (bvhTopK <= 8)  { LAUNCH_BVH8_Q(8, queryPos4, nullptr, d_prevVt, d_prevEe); }
-            else if (bvhTopK <= 12) { LAUNCH_BVH8_Q(12, queryPos4, nullptr, d_prevVt, d_prevEe); }
-            else                    { LAUNCH_BVH8_Q(16, queryPos4, nullptr, d_prevVt, d_prevEe); }
+            if (bvhTopK <= 4)       { LAUNCH_BVH8_Q(4, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges); }
+            else if (bvhTopK <= 8)  { LAUNCH_BVH8_Q(8, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges); }
+            else if (bvhTopK <= 12) { LAUNCH_BVH8_Q(12, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges); }
+            else                    { LAUNCH_BVH8_Q(16, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges); }
             break;
     }
 
@@ -1035,15 +1077,15 @@ cudaError_t launchBvh8(
         }
 
         switch (bvhTopK) {
-            case 4:  LAUNCH_BVH8_Q(4, d_predPos4, d_fastFlag, nullptr, nullptr);  break;
-            case 8:  LAUNCH_BVH8_Q(8, d_predPos4, d_fastFlag, nullptr, nullptr);  break;
-            case 12: LAUNCH_BVH8_Q(12, d_predPos4, d_fastFlag, nullptr, nullptr); break;
-            case 16: LAUNCH_BVH8_Q(16, d_predPos4, d_fastFlag, nullptr, nullptr); break;
+            case 4:  LAUNCH_BVH8_Q(4, faceU2, edgeU2, d_predPos4, d_fastFlag, nullptr, nullptr, d_sweptRanges);  break;
+            case 8:  LAUNCH_BVH8_Q(8, faceU2, edgeU2, d_predPos4, d_fastFlag, nullptr, nullptr, d_sweptRanges);  break;
+            case 12: LAUNCH_BVH8_Q(12, faceU2, edgeU2, d_predPos4, d_fastFlag, nullptr, nullptr, d_sweptRanges); break;
+            case 16: LAUNCH_BVH8_Q(16, faceU2, edgeU2, d_predPos4, d_fastFlag, nullptr, nullptr, d_sweptRanges); break;
             default:
-                if (bvhTopK <= 4)       { LAUNCH_BVH8_Q(4, d_predPos4, d_fastFlag, nullptr, nullptr); }
-                else if (bvhTopK <= 8)  { LAUNCH_BVH8_Q(8, d_predPos4, d_fastFlag, nullptr, nullptr); }
-                else if (bvhTopK <= 12) { LAUNCH_BVH8_Q(12, d_predPos4, d_fastFlag, nullptr, nullptr); }
-                else                    { LAUNCH_BVH8_Q(16, d_predPos4, d_fastFlag, nullptr, nullptr); }
+                if (bvhTopK <= 4)       { LAUNCH_BVH8_Q(4, faceU2, edgeU2, d_predPos4, d_fastFlag, nullptr, nullptr, d_sweptRanges); }
+                else if (bvhTopK <= 8)  { LAUNCH_BVH8_Q(8, faceU2, edgeU2, d_predPos4, d_fastFlag, nullptr, nullptr, d_sweptRanges); }
+                else if (bvhTopK <= 12) { LAUNCH_BVH8_Q(12, faceU2, edgeU2, d_predPos4, d_fastFlag, nullptr, nullptr, d_sweptRanges); }
+                else                    { LAUNCH_BVH8_Q(16, faceU2, edgeU2, d_predPos4, d_fastFlag, nullptr, nullptr, d_sweptRanges); }
                 break;
         }
 
