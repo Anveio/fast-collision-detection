@@ -446,25 +446,52 @@ __device__ __forceinline__ uint32_t bvh8TestChildrenBoxStream(
     return mask;
 }
 
-// Stream FP16 child bounds directly via __ldg instead of holding a 96-byte Bvh8Node live in registers (PR #20).
-__device__ __forceinline__ uint32_t bvh8TestChildrenStream(
+// FP32 gap math on FP16 child bounds (half -> float is exact). Pascal-class GPUs (sm_61)
+// run FP16 arithmetic at a small fraction of FP32 rate, and FP32 squaring cannot underflow
+// for sub-mm gaps. The per-child lower-bound distances feed closest-child-first descent
+// and the leaf crease reject when WANT_D2 is set.
+template <bool WANT_D2>
+__device__ __forceinline__ uint32_t bvh8TestChildrenStreamF32(
     const Bvh8Node* __restrict__ nd,
-    __half2 loX, __half2 loY, __half2 loZ,
-    __half2 hiX, __half2 hiY, __half2 hiZ,
-    __half r2H
+    float3 lo, float3 hi,
+    float r2T,
+    float* d2c
 ) {
-    const __half2 zero2 = __float2half2_rn(0.0f);
     uint32_t mask = 0u;
     #pragma unroll
     for (int i = 0; i < 4; ++i) {
-        const __half2 gx = __hmax2(__hmax2(__hsub2(__ldg(&nd->minX[i]), hiX), __hsub2(loX, __ldg(&nd->maxX[i]))), zero2);
-        const __half2 gy = __hmax2(__hmax2(__hsub2(__ldg(&nd->minY[i]), hiY), __hsub2(loY, __ldg(&nd->maxY[i]))), zero2);
-        const __half2 gz = __hmax2(__hmax2(__hsub2(__ldg(&nd->minZ[i]), hiZ), __hsub2(loZ, __ldg(&nd->maxZ[i]))), zero2);
-        const __half2 d2 = __hfma2(gx, gx, __hfma2(gy, gy, __hmul2(gz, gz)));
-        if (__hle(__low2half(d2), r2H))  mask |= (1u << (i * 2));
-        if (__hle(__high2half(d2), r2H)) mask |= (1u << (i * 2 + 1));
+        const float2 mnX = __half22float2(__ldg(&nd->minX[i]));
+        const float2 mxX = __half22float2(__ldg(&nd->maxX[i]));
+        const float2 mnY = __half22float2(__ldg(&nd->minY[i]));
+        const float2 mxY = __half22float2(__ldg(&nd->maxY[i]));
+        const float2 mnZ = __half22float2(__ldg(&nd->minZ[i]));
+        const float2 mxZ = __half22float2(__ldg(&nd->maxZ[i]));
+        const float gx0 = fmaxf(fmaxf(mnX.x - hi.x, lo.x - mxX.x), 0.0f);
+        const float gy0 = fmaxf(fmaxf(mnY.x - hi.y, lo.y - mxY.x), 0.0f);
+        const float gz0 = fmaxf(fmaxf(mnZ.x - hi.z, lo.z - mxZ.x), 0.0f);
+        const float gx1 = fmaxf(fmaxf(mnX.y - hi.x, lo.x - mxX.y), 0.0f);
+        const float gy1 = fmaxf(fmaxf(mnY.y - hi.y, lo.y - mxY.y), 0.0f);
+        const float gz1 = fmaxf(fmaxf(mnZ.y - hi.z, lo.z - mxZ.y), 0.0f);
+        const float d0 = fmaf(gx0, gx0, fmaf(gy0, gy0, gz0 * gz0));
+        const float d1 = fmaf(gx1, gx1, fmaf(gy1, gy1, gz1 * gz1));
+        if (WANT_D2) { d2c[i * 2] = d0; d2c[i * 2 + 1] = d1; }
+        if (d0 <= r2T) mask |= (1u << (i * 2));
+        if (d1 <= r2T) mask |= (1u << (i * 2 + 1));
     }
     return mask;
+}
+
+// Closest-child-first: pick the set bit with the smallest box distance (ties -> lowest index).
+__device__ __forceinline__ uint32_t bvh8ArgMinChild(uint32_t mask, const float* d2c) {
+    uint32_t best = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
+    float bestD2 = 3.402823466e38f;
+    #pragma unroll
+    for (int c = 0; c < 8; ++c) {
+        const bool take = ((mask >> c) & 1u) && (d2c[c] < bestD2);
+        bestD2 = take ? d2c[c] : bestD2;
+        best = take ? static_cast<uint32_t>(c) : best;
+    }
+    return best;
 }
 
 __device__ __forceinline__ uint32_t bvh8MaskGreater8(uint4 lo, uint4 hi, uint32_t threshold) {
@@ -536,8 +563,10 @@ __device__ __forceinline__ void bvh8PopTrail(
     level = nextLevel;
 }
 
-// ---------- Kernel 3: Fused 8-wide FP16 BVH8 VT + EE Traversal ----------
-template <int TOP_K, bool boxTest>
+// ---------- Kernel 3: 8-wide BVH8 VT + EE Traversal (FP16 nodes, FP32 distance math) ----------
+// PART: 0 = fused VT+EE grid, 1 = VT-only grid, 2 = EE-only grid (blockIdx offset by vtTgCount).
+// Split launches let each half compile with its own register allocation.
+template <int TOP_K, bool boxTest, int PART>
 __global__ void bvh8_query_both_kernel(
     FCD_BVH_GRID_CONSTANT const Bvh8CudaParams faceU,
     FCD_BVH_GRID_CONSTANT const Bvh8CudaParams edgeU,
@@ -563,9 +592,10 @@ __global__ void bvh8_query_both_kernel(
     const bool endpoint = (faceU.predictScale < 0.0f);
     if (endpoint && fastFlag && (*fastFlag == 0u)) return;
     const bool midpoint = (faceU.predictScale > 0.0f) && fastFlag && (*fastFlag != 0u);
-    const uint32_t tgId = blockIdx.x;
+    const uint32_t tgId = blockIdx.x + (PART == 2 ? vtTgCount : 0u);
     const uint32_t lid = threadIdx.x;
     const uint32_t tgSize = blockDim.x;
+    const bool vtBlock = (PART == 1) ? true : ((PART == 2) ? false : (tgId < vtTgCount));
 
     unsigned long long trail = 0ull;
     uint32_t topId[TOP_K];
@@ -574,7 +604,7 @@ __global__ void bvh8_query_both_kernel(
     uint32_t topCnt = 0u;
     uint32_t worstIdx = 0u;
 
-    if (tgId < vtTgCount) {
+    if (vtBlock) {
         const uint32_t tid = tgId * tgSize + lid;
         const bool active = (tid < faceU.vertexCount);
         const uint32_t v = active ? __ldg(vertOrder + tid) : 0u;
@@ -582,18 +612,13 @@ __global__ void bvh8_query_both_kernel(
         const float3 p = make_float3(p4.x, p4.y, p4.z);
         float r2 = faceU.queryRadiusSq;
 
-        __half2 loX, loY, loZ, hiX, hiY, hiZ;
-        __half r2H = __float2half_rn(0.0f);
+        // boxTest uses the FP16 padded box; the distance test uses FP32 bounds and r2T.
+        [[maybe_unused]] __half2 loX, loY, loZ, hiX, hiY, hiZ;
+        [[maybe_unused]] float r2T = 0.0f;
         if constexpr (boxTest) {
             bvh8SetBoxBounds(p, p, faceU.queryRadius, loX, loY, loZ, hiX, hiY, hiZ);
         } else {
-            loX = __half2half2(roundDownHalf(p.x));
-            loY = __half2half2(roundDownHalf(p.y));
-            loZ = __half2half2(roundDownHalf(p.z));
-            hiX = __half2half2(roundUpHalf(p.x));
-            hiY = __half2half2(roundUpHalf(p.y));
-            hiZ = __half2half2(roundUpHalf(p.z));
-            r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+            r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
         }
 
         uint32_t curLvl = faceU.numLevels - 1u;
@@ -643,23 +668,33 @@ __global__ void bvh8_query_both_kernel(
                     if constexpr (boxTest) {
                         bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
                     } else {
-                        r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                        r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
                     }
                 }
             }
         }
 
+        [[maybe_unused]] float cd2[8];
         while (hasNode) {
             uint32_t mask;
             if constexpr (boxTest) {
                 mask = bvh8TestChildrenBoxStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loX, loY, loZ, hiX, hiY, hiZ);
             } else {
-                mask = bvh8TestChildrenStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loX, loY, loZ, hiX, hiY, hiZ, r2H);
+                mask = bvh8TestChildrenStreamF32<true>(faceNodes + (faceU.levelOffset[curLvl] + curIdx), p, p, r2T, cd2);
             }
 
             if (curLvl == 0u) {
                 const uint32_t pBase = curIdx << 3u;
                 if (hasWarm && mask != 0u) bvh8ClearWarmSlots<TOP_K>(mask, pBase, topSlot);
+                // Early AABB crease reject: the child box distance lower-bounds the triangle
+                // distance, so 1-ring faces whose box is already past the crease radius skip it.
+                uint32_t creaseFar = 0u;
+                if constexpr (!boxTest) {
+                    #pragma unroll
+                    for (int c = 0; c < 8; ++c) {
+                        creaseFar |= (cd2[c] > LOCAL_CREASE_R2 * FCD_BVH8_R2H_SCALE) ? (1u << c) : 0u;
+                    }
+                }
                 if (mask != 0u) {
                     bool adjLoaded = false;
                     uint4 adj0 = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
@@ -678,6 +713,7 @@ __global__ void bvh8_query_both_kernel(
                         const bool isAdj = anyEq4(adj0, a) || anyEq4(adj1, a)
                                         || anyEq4(adj0, b) || anyEq4(adj1, b)
                                         || anyEq4(adj0, cc) || anyEq4(adj1, cc);
+                        if (isAdj && ((creaseFar >> c) & 1u)) continue;
                         const float4 pa4 = __ldg(pos4 + a);
                         const float4 pb4 = __ldg(pos4 + b);
                         const float4 pc4 = __ldg(pos4 + cc);
@@ -701,7 +737,7 @@ __global__ void bvh8_query_both_kernel(
                                     if constexpr (boxTest) {
                                         bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
                                     } else {
-                                        r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                        r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
                                     }
                                 }
                             } else {
@@ -712,7 +748,7 @@ __global__ void bvh8_query_both_kernel(
                                 if constexpr (boxTest) {
                                     bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
                                 } else {
-                                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                    r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
                                 }
                             }
                         }
@@ -727,8 +763,13 @@ __global__ void bvh8_query_both_kernel(
                 if (mask != 0u) {
                     const uint32_t nextLvl = curLvl - 1u;
                     const uint32_t cBase = curIdx << 3u;
-                    const uint32_t firstC = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
-                    mask &= (mask - 1u);
+                    uint32_t firstC;
+                    if constexpr (boxTest) {
+                        firstC = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
+                    } else {
+                        firstC = bvh8ArgMinChild(mask, cd2);
+                    }
+                    mask &= ~(1u << firstC);
                     if (mask != 0u) {
                         trail |= static_cast<unsigned long long>(mask) << (nextLvl * 8u);
                     }
@@ -808,20 +849,15 @@ __global__ void bvh8_query_both_kernel(
         const float3 qHi = localEdges
             ? make_float3(__fsub_ru(hiE.x, frame.x), __fsub_ru(hiE.y, frame.y), __fsub_ru(hiE.z, frame.z))
             : hiE;
-        __half2 loX, loY, loZ, hiX, hiY, hiZ;
+        // boxTest uses the FP16 padded box; the distance test uses FP32 bounds and r2T.
+        [[maybe_unused]] __half2 loX, loY, loZ, hiX, hiY, hiZ;
         const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
         float r2 = edgeU.queryRadiusSq;
-        __half r2H = __float2half_rn(0.0f);
+        [[maybe_unused]] float r2T = 0.0f;
         if constexpr (boxTest) {
             bvh8SetBoxBounds(qLo, qHi, edgeU.queryRadius, loX, loY, loZ, hiX, hiY, hiZ);
         } else {
-            loX = __half2half2(roundDownHalf(qLo.x));
-            loY = __half2half2(roundDownHalf(qLo.y));
-            loZ = __half2half2(roundDownHalf(qLo.z));
-            hiX = __half2half2(roundUpHalf(qHi.x));
-            hiY = __half2half2(roundUpHalf(qHi.y));
-            hiZ = __half2half2(roundUpHalf(qHi.z));
-            r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+            r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
         }
 
         uint32_t curLvl = edgeU.numLevels - 1u;
@@ -869,7 +905,7 @@ __global__ void bvh8_query_both_kernel(
                     if constexpr (boxTest) {
                         bvh8SetBoxBounds(qLo, qHi, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
                     } else {
-                        r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                        r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
                     }
                 }
             }
@@ -885,7 +921,7 @@ __global__ void bvh8_query_both_kernel(
                     if constexpr (boxTest) {
                         mask = bvh8TestChildrenBoxStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ);
                     } else {
-                        mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+                        mask = bvh8TestChildrenStreamF32<false>(queryNodes + nodeIdx, qLo, qHi, r2T, nullptr);
                     }
                     const uint32_t cBase = curIdx << 3u;
                     const uint32_t minChild = firstCandidate >> (3u * curLvl);
@@ -905,9 +941,7 @@ __global__ void bvh8_query_both_kernel(
                             bvh8SetBoxBounds(wLo, wHi, sqrtf(r2), wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ);
                             original = bvh8TestChildrenBoxStream(edgeNodes + nodeIdx, wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ);
                         } else {
-                            original = bvh8TestChildrenStream(edgeNodes + nodeIdx,
-                                __half2half2(roundDownHalf(wLo.x)), __half2half2(roundDownHalf(wLo.y)), __half2half2(roundDownHalf(wLo.z)),
-                                __half2half2(roundUpHalf(wHi.x)), __half2half2(roundUpHalf(wHi.y)), __half2half2(roundUpHalf(wHi.z)), r2H);
+                            original = bvh8TestChildrenStreamF32<false>(edgeNodes + nodeIdx, wLo, wHi, r2T, nullptr);
                         }
                         if (minChild > cBase) original &= (0xFFu << min(8u, minChild - cBase));
                         mask &= original;
@@ -939,7 +973,7 @@ __global__ void bvh8_query_both_kernel(
                 if constexpr (boxTest) {
                     mask = bvh8TestChildrenBoxStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ);
                 } else {
-                    mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+                    mask = bvh8TestChildrenStreamF32<false>(queryNodes + nodeIdx, qLo, qHi, r2T, nullptr);
                 }
                 const uint32_t pBase = curIdx << 3u;
                 if (firstCandidate > pBase) {
@@ -1004,7 +1038,7 @@ __global__ void bvh8_query_both_kernel(
                                     }
                                     bvh8SetBoxBounds(uLo, uHi, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
                                 } else {
-                                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                    r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
                                 }
                             }
                         }
@@ -1125,18 +1159,18 @@ cudaError_t launchBvh8(
     const uint32_t* midFastFlag = swept ? d_fastFlag : nullptr;
     uint2* midRanges = swept ? d_sweptRanges : nullptr;
     const bool boxTest = (faceU.queryRadius < FCD_BVH8_BOX_TEST_RADIUS);
+    #define LAUNCH_BVH8_Q_PART(K, BT, PART, GRID, FU, EU, QP, FF, PVT, PEE, SR) \
+        bvh8_query_both_kernel<K, BT, PART><<<GRID, qTgSize, 0, stream>>>( \
+            FU, EU, vtTgCount, QP, d_vertOrder, \
+            d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
+            d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE, SR)
     #define LAUNCH_BVH8_Q(K, FU, EU, QP, FF, PVT, PEE, SR) \
         do { \
             if (boxTest) { \
-                bvh8_query_both_kernel<K, true><<<totalBlocks, qTgSize, 0, stream>>>( \
-                    FU, EU, vtTgCount, QP, d_vertOrder, \
-                    d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
-                    d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE, SR); \
+                LAUNCH_BVH8_Q_PART(K, true, 0, totalBlocks, FU, EU, QP, FF, PVT, PEE, SR); \
             } else { \
-                bvh8_query_both_kernel<K, false><<<totalBlocks, qTgSize, 0, stream>>>( \
-                    FU, EU, vtTgCount, QP, d_vertOrder, \
-                    d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
-                    d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE, SR); \
+                if (vtTgCount) LAUNCH_BVH8_Q_PART(K, false, 1, vtTgCount, FU, EU, QP, FF, PVT, PEE, SR); \
+                if (eeTgCount) LAUNCH_BVH8_Q_PART(K, false, 2, eeTgCount, FU, EU, QP, FF, PVT, PEE, SR); \
             } \
         } while (0)
 
@@ -1197,6 +1231,7 @@ cudaError_t launchBvh8(
         bvh8_clear_fast_flag_kernel<<<1, 1, 0, stream>>>(d_fastFlag);
     }
     #undef LAUNCH_BVH8_Q
+    #undef LAUNCH_BVH8_Q_PART
 
     return cudaGetLastError();
 }
