@@ -98,9 +98,9 @@ static __device__ __forceinline__ float gridSegmentDistSq(
                                p2, d2, e, (e > 1e-12f) ? 1.0f / e : 0.0f);
 }
 
-static __device__ __forceinline__ bool gridIsInAdj8(uint32_t vid, uint4 adj0, uint4 adj1) {
-    return adj0.x == vid || adj0.y == vid || adj0.z == vid || adj0.w == vid ||
-           adj1.x == vid || adj1.y == vid || adj1.z == vid || adj1.w == vid;
+template <bool RingMore>
+static __device__ __forceinline__ bool gridIsInAdj8(uint32_t vid, uint4 adj0, uint4 adj1, const uint4* __restrict__ table) {
+    return fcdRingHas<RingMore>(vid, adj0, adj1, table);
 }
 
 static __device__ __forceinline__ void gridTryInsertTopK(
@@ -443,10 +443,11 @@ __global__ void grid_scatter_prims_kernel(
     }
 }
 
+template <bool RingMore>
 static __device__ __forceinline__ void gridTestFaceCandidate(
     uint32_t vid, float3 pv, uint4 adj0, uint4 adj1,
     const GridFaceRec& rec,
-    const uint32_t* __restrict__ faces,
+    const uint32_t* __restrict__ faces, const uint4* __restrict__ adjTable,
     uint32_t bestId[4], float bestD2[4], float& worstD2
 ) {
     const float3 p0 = make_float3(rec.p0Id.x, rec.p0Id.y, rec.p0Id.z);
@@ -468,16 +469,17 @@ static __device__ __forceinline__ void gridTestFaceCandidate(
     if (fa == vid || fb == vid || fc == vid) return;
 
     if (d2 >= GRID_CREASE_R2) {
-        if (gridIsInAdj8(fa, adj0, adj1) || gridIsInAdj8(fb, adj0, adj1) || gridIsInAdj8(fc, adj0, adj1)) return;
+        if (gridIsInAdj8<RingMore>(fa, adj0, adj1, adjTable) || gridIsInAdj8<RingMore>(fb, adj0, adj1, adjTable) || gridIsInAdj8<RingMore>(fc, adj0, adj1, adjTable)) return;
     }
     gridTryInsertTopK(fid, d2, bestId, bestD2, worstD2);
 }
 
+template <bool RingMore>
 static __device__ __forceinline__ void gridTestEdgeCandidate(
     uint32_t eid, uint32_t ea, uint32_t eb, float3 ea0, float3 ea1, float3 eMin, float3 eMax,
     uint4 adjA0, uint4 adjA1, uint4 adjB0, uint4 adjB1,
     const GridEdgeRec& rec,
-    const uint32_t* __restrict__ edges,
+    const uint32_t* __restrict__ edges, const uint4* __restrict__ adjTable,
     uint32_t bestId[4], float bestD2[4], float& worstD2
 ) {
     const uint32_t oe = __float_as_uint(rec.p0Id.w);
@@ -499,8 +501,8 @@ static __device__ __forceinline__ void gridTestEdgeCandidate(
     if (oa == ea || oa == eb || ob == ea || ob == eb) return;
 
     if (d2 >= GRID_CREASE_R2) {
-        if (gridIsInAdj8(oa, adjA0, adjA1) || gridIsInAdj8(ob, adjA0, adjA1) ||
-            gridIsInAdj8(oa, adjB0, adjB1) || gridIsInAdj8(ob, adjB0, adjB1)) return;
+        if (gridIsInAdj8<RingMore>(oa, adjA0, adjA1, adjTable) || gridIsInAdj8<RingMore>(ob, adjA0, adjA1, adjTable) ||
+            gridIsInAdj8<RingMore>(oa, adjB0, adjB1, adjTable) || gridIsInAdj8<RingMore>(ob, adjB0, adjB1, adjTable)) return;
     }
     gridTryInsertTopK(oe, d2, bestId, bestD2, worstD2);
 }
@@ -531,6 +533,7 @@ static __device__ __forceinline__ bool gridCellBoxPruneBox(int3 cell, float cell
     return (dx * dx + dy * dy + dz * dz) >= worstD2;
 }
 
+template <bool RingMore>
 __global__ void grid_query_both_kernel(
     GridHashCudaParams u,
     const float* __restrict__ pos,
@@ -589,7 +592,7 @@ __global__ void grid_query_both_kernel(
                 if (fa == vid || fb == vid || fc == vid) continue;
                 const float d2 = gridTriangleDistSq(pv, readV3(pos, fa), readV3(pos, fb), readV3(pos, fc));
                 if (d2 >= worstD2) continue;
-                if (d2 >= GRID_CREASE_R2 && (gridIsInAdj8(fa, adj0, adj1) || gridIsInAdj8(fb, adj0, adj1) || gridIsInAdj8(fc, adj0, adj1))) continue;
+                if (d2 >= GRID_CREASE_R2 && (gridIsInAdj8<RingMore>(fa, adj0, adj1, vertAdj8) || gridIsInAdj8<RingMore>(fb, adj0, adj1, vertAdj8) || gridIsInAdj8<RingMore>(fc, adj0, adj1, vertAdj8))) continue;
                 gridTryInsertTopK(fid, d2, bestId, bestD2, worstD2);
             }
 
@@ -622,7 +625,7 @@ __global__ void grid_query_both_kernel(
                 while (activeMask != 0u) {
                     const GridFaceRec rec = faceSorted[idx];
                     if (__float_as_uint(rec.p1Tag.w) == tag) {
-                        gridTestFaceCandidate(vid, pv, adj0, adj1, rec, faces, bestId, bestD2, worstD2);
+                        gridTestFaceCandidate<RingMore>(vid, pv, adj0, adj1, rec, faces, vertAdj8, bestId, bestD2, worstD2);
                     }
                     if (++idx >= end) {
                         activeMask &= (activeMask - 1u);
@@ -645,7 +648,7 @@ __global__ void grid_query_both_kernel(
             }
             const uint32_t ovF = min(overflowCnt[0], u.faceCount);
             for (uint32_t i = 0u; i < ovF; ++i) {
-                gridTestFaceCandidate(vid, pv, adj0, adj1, faceOverflow[i], faces, bestId, bestD2, worstD2);
+                gridTestFaceCandidate<RingMore>(vid, pv, adj0, adj1, faceOverflow[i], faces, vertAdj8, bestId, bestD2, worstD2);
             }
             prevVt[vid] = make_uint4(bestId[0], bestId[1], bestId[2], bestId[3]);
             for (uint32_t i = 0u; i < GRID_CAND_K; ++i) {
@@ -704,8 +707,8 @@ __global__ void grid_query_both_kernel(
                 if (oa == ea || oa == eb || ob == ea || ob == eb) continue;
                 const float d2 = gridSegmentDistSq(ea0, ea1, readV3(pos, oa), readV3(pos, ob));
                 if (d2 >= worstD2) continue;
-                if (d2 >= GRID_CREASE_R2 && (gridIsInAdj8(oa, adjA0, adjA1) || gridIsInAdj8(ob, adjA0, adjA1) ||
-                                             gridIsInAdj8(oa, adjB0, adjB1) || gridIsInAdj8(ob, adjB0, adjB1))) continue;
+                if (d2 >= GRID_CREASE_R2 && (gridIsInAdj8<RingMore>(oa, adjA0, adjA1, vertAdj8) || gridIsInAdj8<RingMore>(ob, adjA0, adjA1, vertAdj8) ||
+                                             gridIsInAdj8<RingMore>(oa, adjB0, adjB1, vertAdj8) || gridIsInAdj8<RingMore>(ob, adjB0, adjB1, vertAdj8))) continue;
                 gridTryInsertTopK(oe, d2, bestId, bestD2, worstD2);
             }
 
@@ -739,9 +742,9 @@ __global__ void grid_query_both_kernel(
                     while (activeMask != 0u) {
                         const GridEdgeRec rec = edgeSorted[idx];
                         if (__float_as_uint(rec.p1Tag.w) == tag) {
-                            gridTestEdgeCandidate(eid, ea, eb, ea0, ea1, eMin, eMax,
+                            gridTestEdgeCandidate<RingMore>(eid, ea, eb, ea0, ea1, eMin, eMax,
                                                   adjA0, adjA1, adjB0, adjB1,
-                                                  rec, edges, bestId, bestD2, worstD2);
+                                                  rec, edges, vertAdj8, bestId, bestD2, worstD2);
                         }
                         if (++idx >= end) {
                             activeMask &= (activeMask - 1u);
@@ -781,9 +784,9 @@ __global__ void grid_query_both_kernel(
                                 for (uint32_t idx = start; idx < end; ++idx) {
                                     const GridEdgeRec rec = edgeSorted[idx];
                                     if (__float_as_uint(rec.p1Tag.w) != tag) continue;
-                                    gridTestEdgeCandidate(eid, ea, eb, ea0, ea1, eMin, eMax,
+                                    gridTestEdgeCandidate<RingMore>(eid, ea, eb, ea0, ea1, eMin, eMax,
                                                           adjA0, adjA1, adjB0, adjB1,
-                                                          rec, edges, bestId, bestD2, worstD2);
+                                                          rec, edges, vertAdj8, bestId, bestD2, worstD2);
                                 }
                             }
                 } else {
@@ -794,17 +797,17 @@ __global__ void grid_query_both_kernel(
                         if (oa == ea || oa == eb || ob == ea || ob == eb) continue;
                         const float d2 = gridSegmentDistSq(ea0, ea1, readV3(pos, oa), readV3(pos, ob));
                         if (d2 >= worstD2) continue;
-                        if (d2 >= GRID_CREASE_R2 && (gridIsInAdj8(oa, adjA0, adjA1) || gridIsInAdj8(ob, adjA0, adjA1) ||
-                                                     gridIsInAdj8(oa, adjB0, adjB1) || gridIsInAdj8(ob, adjB0, adjB1))) continue;
+                        if (d2 >= GRID_CREASE_R2 && (gridIsInAdj8<RingMore>(oa, adjA0, adjA1, vertAdj8) || gridIsInAdj8<RingMore>(ob, adjA0, adjA1, vertAdj8) ||
+                                                     gridIsInAdj8<RingMore>(oa, adjB0, adjB1, vertAdj8) || gridIsInAdj8<RingMore>(ob, adjB0, adjB1, vertAdj8))) continue;
                         gridTryInsertTopK(oe, d2, bestId, bestD2, worstD2);
                     }
                 }
             }
             const uint32_t ovE = min(overflowCnt[1], u.edgeCount);
             for (uint32_t i = 0u; i < ovE; ++i) {
-                gridTestEdgeCandidate(eid, ea, eb, ea0, ea1, eMin, eMax,
+                gridTestEdgeCandidate<RingMore>(eid, ea, eb, ea0, ea1, eMin, eMax,
                                       adjA0, adjA1, adjB0, adjB1,
-                                      edgeOverflow[i], edges, bestId, bestD2, worstD2);
+                                      edgeOverflow[i], edges, vertAdj8, bestId, bestD2, worstD2);
             }
             prevEe[eid] = make_uint4(bestId[0], bestId[1], bestId[2], bestId[3]);
             for (uint32_t i = 0u; i < GRID_CAND_K; ++i) {
@@ -838,6 +841,7 @@ cudaError_t launchGridHash(
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint4* d_vertAdj8,
+    bool ringMore,
     GridFaceRec* d_faceBoxes,
     GridEdgeRec* d_edgeBoxes,
     uint32_t* d_faceCounts,
@@ -896,7 +900,7 @@ cudaError_t launchGridHash(
 
     const uint32_t vtTgCount = (u.vertexCount + 127u) / 128u;
     const uint32_t eeTgCount = (u.edgeCount + 127u) / 128u;
-    grid_query_both_kernel<<<vtTgCount + eeTgCount, 128u, 0, stream>>>(
+    (ringMore ? grid_query_both_kernel<true> : grid_query_both_kernel<false>)<<<vtTgCount + eeTgCount, 128u, 0, stream>>>(
         u, d_pos, d_faces, d_edges, d_vertAdj8,
         d_faceCounts, d_faceOffsets, d_faceSorted,
         d_edgeCounts, d_edgeOffsets, d_edgeSorted,

@@ -25,6 +25,8 @@ typedef struct FcdCoreMeshView {
     const uint32_t* face_edges;
     const uint32_t* edge_adj8;
     const uint32_t* comp_ids;
+    const uint32_t* vert_adj_full;  /* see CollisionMesh::vertAdjFull */
+    uint32_t vert_adj_full_count;
 } FcdCoreMeshView;
 
 /* ---------- Mesh Topology & BVH8 Ordering (implemented in C++17 core) ---------- */

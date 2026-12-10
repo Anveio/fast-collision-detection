@@ -566,7 +566,7 @@ __device__ __forceinline__ void bvh8PopTrail(
 // ---------- Kernel 3: 8-wide BVH8 VT + EE Traversal (FP16 nodes, FP32 distance math) ----------
 // PART: 0 = fused VT+EE grid, 1 = VT-only grid, 2 = EE-only grid (blockIdx offset by vtTgCount).
 // Split launches let each half compile with its own register allocation.
-template <int TOP_K, bool boxTest, int PART>
+template <int TOP_K, bool boxTest, int PART, bool RingMore>
 __global__ void bvh8_query_both_kernel(
     FCD_BVH_GRID_CONSTANT const Bvh8CudaParams faceU,
     FCD_BVH_GRID_CONSTANT const Bvh8CudaParams edgeU,
@@ -639,9 +639,9 @@ __global__ void bvh8_query_both_kernel(
                 if (v == a || v == b || v == cc) continue;
                 const uint4 adj0 = __ldg(vertAdj8 + v * 2u);
                 const uint4 adj1 = __ldg(vertAdj8 + v * 2u + 1u);
-                const bool isAdj = anyEq4(adj0, a) || anyEq4(adj1, a)
-                                || anyEq4(adj0, b) || anyEq4(adj1, b)
-                                || anyEq4(adj0, cc) || anyEq4(adj1, cc);
+                const bool isAdj = fcdRingHas<RingMore>(a, adj0, adj1, vertAdj8)
+                                || fcdRingHas<RingMore>(b, adj0, adj1, vertAdj8)
+                                || fcdRingHas<RingMore>(cc, adj0, adj1, vertAdj8);
                 const float4 pa4 = __ldg(pos4 + a);
                 const float4 pb4 = __ldg(pos4 + b);
                 const float4 pc4 = __ldg(pos4 + cc);
@@ -710,9 +710,9 @@ __global__ void bvh8_query_both_kernel(
                             adj1 = __ldg(vertAdj8 + v * 2u + 1u);
                             adjLoaded = true;
                         }
-                        const bool isAdj = anyEq4(adj0, a) || anyEq4(adj1, a)
-                                        || anyEq4(adj0, b) || anyEq4(adj1, b)
-                                        || anyEq4(adj0, cc) || anyEq4(adj1, cc);
+                        const bool isAdj = fcdRingHas<RingMore>(a, adj0, adj1, vertAdj8)
+                                        || fcdRingHas<RingMore>(b, adj0, adj1, vertAdj8)
+                                        || fcdRingHas<RingMore>(cc, adj0, adj1, vertAdj8);
                         if (isAdj && ((creaseFar >> c) & 1u)) continue;
                         const float4 pa4 = __ldg(pos4 + a);
                         const float4 pb4 = __ldg(pos4 + b);
@@ -879,8 +879,8 @@ __global__ void bvh8_query_both_kernel(
                 if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                 const uint4 u0a0 = __ldg(vertAdj8 + u0 * 2u),  u0a1 = __ldg(vertAdj8 + u0 * 2u + 1u);
                 const uint4 u1a0 = __ldg(vertAdj8 + u1 * 2u),  u1a1 = __ldg(vertAdj8 + u1 * 2u + 1u);
-                const bool isAdjE = anyEq4(u0a0, v0) || anyEq4(u0a1, v0) || anyEq4(u1a0, v0) || anyEq4(u1a1, v0)
-                                 || anyEq4(u0a0, v1) || anyEq4(u0a1, v1) || anyEq4(u1a0, v1) || anyEq4(u1a1, v1);
+                const bool isAdjE = fcdRingHas<RingMore>(v0, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v0, u1a0, u1a1, vertAdj8)
+                                 || fcdRingHas<RingMore>(v1, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v1, u1a0, u1a1, vertAdj8);
                 const float4 q04 = __ldg(pos4 + v0);
                 const float4 q14 = __ldg(pos4 + v1);
                 const float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA,
@@ -1003,8 +1003,8 @@ __global__ void bvh8_query_both_kernel(
                             u1a0 = __ldg(vertAdj8 + u1 * 2u);     u1a1 = __ldg(vertAdj8 + u1 * 2u + 1u);
                             adjLoaded = true;
                         }
-                        const bool isAdjE = anyEq4(u0a0, v0) || anyEq4(u0a1, v0) || anyEq4(u1a0, v0) || anyEq4(u1a1, v0)
-                                         || anyEq4(u0a0, v1) || anyEq4(u0a1, v1) || anyEq4(u1a0, v1) || anyEq4(u1a1, v1);
+                        const bool isAdjE = fcdRingHas<RingMore>(v0, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v0, u1a0, u1a1, vertAdj8)
+                                         || fcdRingHas<RingMore>(v1, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v1, u1a0, u1a1, vertAdj8);
                         const float4 q04 = __ldg(pos4 + v0);
                         const float4 q14 = __ldg(pos4 + v1);
                         const float d2 = bvhEdgeDistSqFast(
@@ -1098,6 +1098,7 @@ cudaError_t launchBvh8(
     const uint4* d_edgeVertsOrdered,
     const uint4* d_edgeChildMaxIDs,
     const uint4* d_vertAdj8,
+    bool ringMore,
     Bvh8Node* d_faceNodes,
     Bvh8Node* d_edgeNodes,
     BvhBounds* d_faceScratchA,
@@ -1160,7 +1161,7 @@ cudaError_t launchBvh8(
     uint2* midRanges = swept ? d_sweptRanges : nullptr;
     const bool boxTest = (faceU.queryRadius < FCD_BVH8_BOX_TEST_RADIUS);
     #define LAUNCH_BVH8_Q_PART(K, BT, PART, GRID, FU, EU, QP, FF, PVT, PEE, SR) \
-        bvh8_query_both_kernel<K, BT, PART><<<GRID, qTgSize, 0, stream>>>( \
+        (ringMore ? bvh8_query_both_kernel<K, BT, PART, true> : bvh8_query_both_kernel<K, BT, PART, false>)<<<GRID, qTgSize, 0, stream>>>( \
             FU, EU, vtTgCount, QP, d_vertOrder, \
             d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
             d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE, SR)

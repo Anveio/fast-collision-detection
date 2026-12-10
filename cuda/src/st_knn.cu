@@ -306,11 +306,14 @@ __global__ void st_pack_insert_hash_kernel(
 // ---------- Compact / Full 1-Ring Adjacency ----------
 // Both paths load on demand via __ldg inside the rare Top-4 insertion check so VT/EE kernels
 // keep zero live 1-ring registers across candidate loops; compact mode fetches 16B and tests via __vcmpeq2.
-template <bool kCompactAdj>
+// Neighbor table: 32-bit rows, 16-bit deltas, or 32-bit rows with overflow (never compacted).
+enum : int { kAdjRow = 0, kAdjCompact = 1, kAdjRowMore = 2 };
+
+template <int kAdj>
 struct RingCache;
 
 template <>
-struct RingCache<true> {
+struct RingCache<kAdjCompact> {
     __device__ __forceinline__ void initInvalid() {}
     __device__ __forceinline__ void load(const void* __restrict__, uint32_t) {}
 
@@ -326,7 +329,7 @@ struct RingCache<true> {
 };
 
 template <>
-struct RingCache<false> {
+struct RingCache<kAdjRow> {
     __device__ __forceinline__ void initInvalid() {}
     __device__ __forceinline__ void load(const void* __restrict__, uint32_t) {}
 
@@ -336,6 +339,17 @@ struct RingCache<false> {
         if (target == first.x || target == first.y || target == first.z || target == first.w) return true;
         const uint4 second = __ldg(p + baseV * 2u + 1u);
         return target == second.x || target == second.y || target == second.z || target == second.w;
+    }
+};
+
+template <>
+struct RingCache<kAdjRowMore> {
+    __device__ __forceinline__ void initInvalid() {}
+    __device__ __forceinline__ void load(const void* __restrict__, uint32_t) {}
+
+    __device__ __forceinline__ bool contains(uint32_t target, uint32_t baseV, const void* __restrict__ raw) const {
+        const uint4* p = static_cast<const uint4*>(raw);
+        return fcdRingHas<true>(target, __ldg(p + baseV * 2u), __ldg(p + baseV * 2u + 1u), p);
     }
 };
 
@@ -562,9 +576,9 @@ __device__ __forceinline__ void mergeWarpEeTop4(StTop4& top, float r2) {
     top.d0  = d0; top.d1  = d1; top.d2  = d2; top.d3  = d3;
 }
 
-template <bool kCompactAdj>
+template <int kAdj>
 __device__ __forceinline__ bool evalFaceCand(
-    uint32_t v, float3 p, const RingCache<kCompactAdj>& ring, const void* __restrict__ vertAdj8Raw,
+    uint32_t v, float3 p, const RingCache<kAdj>& ring, const void* __restrict__ vertAdj8Raw,
     uint32_t f, const StFaceGeo* __restrict__ faceGeo,
     StVtTop4& top
 ) {
@@ -597,7 +611,7 @@ __device__ __forceinline__ bool evalFaceCand(
 }
 
 // ---------- Kernel 2: Adjacent 4-Lane Sub-Warp Cooperative VT Propagation ----------
-template <bool kCompactAdj, bool kAlwaysHash, bool kFastMode>
+template <int kAdj, bool kAlwaysHash, bool kFastMode>
 __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     StCudaParams u,
     const float* __restrict__ pos,
@@ -666,7 +680,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     StVtTop4 top;
     top.init(trackR2);
 
-    RingCache<kCompactAdj> ring;
+    RingCache<kAdj> ring;
     ring.initInvalid();
     float3 p = make_float3(0.0f, 0.0f, 0.0f);
     if (active) {
@@ -680,9 +694,9 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     // 1) Own temporal + reverse-neighbor candidates
     bool dirty = false;
     if (active) {
-        dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, myOwn, faceGeo, top);
+        dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, myOwn, faceGeo, top);
         if (hasRev) {
-            dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, myRev, faceGeo, top);
+            dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, myRev, faceGeo, top);
         }
     }
     if (__any_sync(0xFFFFFFFFu, dirty)) {
@@ -698,14 +712,14 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
             if constexpr (kFastMode || kAlwaysHash) {
                 const uint32_t s0 = __ldg(vtCandIn + nv0 * CAND_STRIDE);
                 if (s0 != INVALID_ID) {
-                    dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, s0, faceGeo, top);
+                    dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, s0, faceGeo, top);
                 }
             } else {
                 const uint4 seeds = __ldg(reinterpret_cast<const uint4*>(vtCandIn) + nv0);
                 if (seeds.x != INVALID_ID) {
-                    dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seeds.x, faceGeo, top);
+                    dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, seeds.x, faceGeo, top);
                     if (effDoHash == 0u && seeds.y != INVALID_ID) {
-                        dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seeds.y, faceGeo, top);
+                        dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, seeds.y, faceGeo, top);
                     }
                 }
             }
@@ -717,7 +731,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
                     if (nv1 != INVALID_ID) {
                         const uint32_t seed = __ldg(vtCandIn + nv1 * CAND_STRIDE);
                         if (seed != INVALID_ID) {
-                            dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
+                            dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
                         }
                     }
                 }
@@ -727,7 +741,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
                     if (nv1 != INVALID_ID) {
                         const uint32_t seed = __ldg(vtCandIn + nv1 * CAND_STRIDE + (sub >> 1u));
                         if (seed != INVALID_ID) {
-                            dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
+                            dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
                         }
                     }
                 } else if (sub < 2u) {
@@ -735,7 +749,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
                     if (nv1 != INVALID_ID) {
                         const uint32_t seed = __ldg(vtCandIn + nv1 * CAND_STRIDE);
                         if (seed != INVALID_ID) {
-                            dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
+                            dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
                         }
                     }
                 }
@@ -786,7 +800,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
                     else if (idx < p2) { bHash = h2; slot = idx - p1; }
                     else               { bHash = h3; slot = idx - p2; }
                     const uint32_t candF = __ldg(faceHashSlots + bHash * 8u + slot);
-                    dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, candF, faceGeo, top);
+                    dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, candF, faceGeo, top);
                 }
             }
             if constexpr (!kFastMode) {
@@ -808,9 +822,9 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
         if (active && top.id0 != INVALID_ID) {
             const uint32_t s0 = top.id0 & ID_MASK;
             const uint32_t s1 = (top.id1 != INVALID_ID) ? (top.id1 & ID_MASK) : INVALID_ID;
-            dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, __ldg(faceAdj4 + s0 * 4u + sub), faceGeo, top);
+            dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, __ldg(faceAdj4 + s0 * 4u + sub), faceGeo, top);
             if (s1 != INVALID_ID) {
-                dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, __ldg(faceAdj4 + s1 * 4u + sub), faceGeo, top);
+                dirty |= evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, __ldg(faceAdj4 + s1 * 4u + sub), faceGeo, top);
             }
         }
         if (__any_sync(0xFFFFFFFFu, dirty)) {
@@ -840,7 +854,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
                     else if (j == 1u) exp1 = seed;
                     else if (j == 2u) exp2 = seed;
                     const uint32_t adjF = __ldg(faceAdj4 + seed * 4u + sub);
-                    dirty = evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, adjF, faceGeo, top);
+                    dirty = evalFaceCand<kAdj>(v, p, ring, vertAdj8Raw, adjF, faceGeo, top);
                 }
             }
             if (__any_sync(0xFFFFFFFFu, dirty)) {
@@ -907,11 +921,11 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     }
 }
 
-template <bool kCompactAdj>
+template <int kAdj>
 __device__ __forceinline__ bool evalEdgeCand(
     uint32_t e, uint32_t u0, uint32_t u1,
     float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
-    const RingCache<kCompactAdj>& adjU0, const RingCache<kCompactAdj>& adjU1,
+    const RingCache<kAdj>& adjU0, const RingCache<kAdj>& adjU1,
     const void* __restrict__ vertAdj8Raw,
     uint32_t oe, const StEdgeGeo* __restrict__ edgeGeo,
     StTop4& top
@@ -954,7 +968,7 @@ static constexpr uint32_t ST_WIDE_SCAN_MIN_FILL = 16u;
 // midpoint block other than this step's rotation cell (4 lanes per cell, slots s and s+4), seeded
 // with the edge's current list `t`. The merge runs only if some lane inserted a candidate.
 // On return every lane holds the merged list.
-template <bool kCompactAdj>
+template <int kAdj>
 __device__ __forceinline__ void wideCellScan(
     uint32_t we, const StCudaParams& u, const StEdgeGeo* __restrict__ edgeGeo,
     const void* __restrict__ vertAdj8Raw, const uint32_t* __restrict__ faceHashCount,
@@ -974,7 +988,7 @@ __device__ __forceinline__ void wideCellScan(
         const float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
         const float3 loP = f3_min(p0, p1);
         const float3 hiP = f3_max(p0, p1);
-        RingCache<kCompactAdj> adjU0, adjU1;
+        RingCache<kAdj> adjU0, adjU1;
         adjU0.load(vertAdj8Raw, u0);
         adjU1.load(vertAdj8Raw, u1);
         const uint32_t rot = ((u.detectCount * 2654435761u) >> 29) ^ (we & 7u);
@@ -993,7 +1007,7 @@ __device__ __forceinline__ void wideCellScan(
             const uint32_t feBase = __ldg(faceHashSlots + h * 8u + s) * 3u;
             #pragma unroll
             for (uint32_t k = 0u; k < 3u; ++k) {
-                dirty |= evalEdgeCand<kCompactAdj>(we, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw,
+                dirty |= evalEdgeCand<kAdj>(we, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw,
                                                    __ldg(faceEdges + feBase + k), edgeGeo, t);
             }
         }
@@ -1006,7 +1020,7 @@ __device__ __forceinline__ void wideCellScan(
 // ---------- Kernel 3: Adjacent 4-Lane Sub-Warp Cooperative EE Propagation (Short Edges Only) ----------
 // Non-fast mode (!kFastMode) runs the crowded-bucket wide scan (4b) and asks for 7 resident blocks
 // (28 warps/SM, the same as without the scan); kFastMode = true compiles it out with 0 min blocks.
-template <bool kCompactAdj, bool kAlwaysHash, bool kFastMode>
+template <int kAdj, bool kAlwaysHash, bool kFastMode>
 __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
     StCudaParams u,
     const StEdgeGeo* __restrict__ edgeGeo,
@@ -1106,7 +1120,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
     const float3 loP = f3_min(p0, p1);
     const float3 hiP = f3_max(p0, p1);
 
-    RingCache<kCompactAdj> adjU0, adjU1;
+    RingCache<kAdj> adjU0, adjU1;
     adjU0.initInvalid();
     adjU1.initInvalid();
     if (active) {
@@ -1120,10 +1134,10 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
     // 1) Own temporal candidates (+ early reverse feedback on off-hash steps when Step 3b is inactive)
     bool dirty = false;
     if (active) {
-        dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myOwn, edgeGeo, top);
+        dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myOwn, edgeGeo, top);
         if constexpr (!kAlwaysHash) {
             if (effDoHash == 0u && hasRevE) {
-                dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myRev, edgeGeo, top);
+                dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myRev, edgeGeo, top);
             }
         }
     }
@@ -1151,7 +1165,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                         cand = __ldg(eeCandIn + neBase + secondarySlot);
                         if (cand == INVALID_ID) cand = __ldg(eeCandIn + neBase + 1u);
                     }
-                    dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, top);
+                    dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, top);
                 }
             }
         } else {
@@ -1167,7 +1181,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                     cand = __ldg(eeCandIn + neBase + secondarySlot);
                     if (cand == INVALID_ID) cand = __ldg(eeCandIn + neBase + 1u);
                 }
-                dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, top);
+                dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, top);
             }
         }
     }
@@ -1207,7 +1221,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                     laneSentRev = true;
                     atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + sub + k) & 3u)], e);
                 } else {
-                    dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                    dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                 }
             }
         }
@@ -1229,7 +1243,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                         laneSentRev = true;
                         atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + sub + k) & 3u)], e);
                     } else {
-                        dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                        dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                     }
                 }
             }
@@ -1277,7 +1291,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                             atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
                         }
                     } else {
-                        dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                        dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                     }
                 }
             }
@@ -1289,7 +1303,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
             dirty = false;
         }
         if (active && hasRevE) {
-            dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myRev, edgeGeo, top);
+            dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myRev, edgeGeo, top);
         }
         if (__any_sync(0xFFFFFFFFu, dirty)) {
             mergeQuadEeTop4(top, trackR2);
@@ -1308,7 +1322,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                 if (ne < e) {
                     atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + sub) & 3u)], e);
                 } else {
-                    dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
+                    dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
                 }
             }
         }
@@ -1345,7 +1359,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                         if (ne < e) {
                             atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + j + sub) & 3u)], e);
                         } else {
-                            dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
+                            dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
                         }
                     }
                 }
@@ -1368,7 +1382,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
             t.id1 = __shfl_sync(0xFFFFFFFFu, top.id1, src); t.d1 = __shfl_sync(0xFFFFFFFFu, top.d1, src);
             t.id2 = __shfl_sync(0xFFFFFFFFu, top.id2, src); t.d2 = __shfl_sync(0xFFFFFFFFu, top.d2, src);
             t.id3 = __shfl_sync(0xFFFFFFFFu, top.id3, src); t.d3 = __shfl_sync(0xFFFFFFFFu, top.d3, src);
-            wideCellScan<kCompactAdj>(__shfl_sync(0xFFFFFFFFu, e, src), u, edgeGeo, vertAdj8Raw,
+            wideCellScan<kAdj>(__shfl_sync(0xFFFFFFFFu, e, src), u, edgeGeo, vertAdj8Raw,
                                       faceHashCount + hashBase, faceHashSlots, faceEdges, lane, t);
             if (quadShift == static_cast<uint32_t>(src)) top = t;
         }
@@ -1391,7 +1405,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
 }
 
 // ---------- Kernel 5: Fixed-Grid Warp-Stealing Cooperative Long-Edge EE Tail (CUDA-Graph-Safe) ----------
-template <bool kCompactAdj>
+template <int kAdj>
 __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
     StCudaParams u,
     const StEdgeGeo* __restrict__ edgeGeo,
@@ -1471,7 +1485,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
             continue;
         }
 
-        RingCache<kCompactAdj> adjU0, adjU1;
+        RingCache<kAdj> adjU0, adjU1;
         adjU0.load(vertAdj8Raw, u0);
         adjU1.load(vertAdj8Raw, u1);
 
@@ -1482,7 +1496,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
         // 1) Own (0..3) + Graph-JFA 6 neighbors x 2 seeds (8..19) in parallel
         bool dirty = false;
         if (lane < 4u) {
-            dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myOwn, edgeGeo, top);
+            dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myOwn, edgeGeo, top);
         } else if (lane >= 8u && lane < 20u) {
             const uint32_t idx = lane - 8u;
             const uint32_t k = idx >> 1u;
@@ -1498,7 +1512,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                         cand = __ldg(eeCandIn + neBase + secSlot);
                         if (cand == INVALID_ID) cand = __ldg(eeCandIn + neBase + 1u);
                     }
-                    dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, top);
+                    dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, top);
                 }
             }
         }
@@ -1519,7 +1533,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                 if (fe < e) {
                     atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + fi + ek) & 3u)], e);
                 } else {
-                    dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                    dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                 }
             }
         }
@@ -1558,7 +1572,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                         atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
                     }
                 } else {
-                    dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                    dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                 }
             }
             if (__any_sync(0xFFFFFFFFu, dirty)) {
@@ -1583,7 +1597,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                         #pragma unroll
                         for (uint32_t k = 0u; k < 3u; ++k) {
                             const uint32_t fe = __ldg(faceEdges + base + k);
-                            dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                            dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                         }
                     }
                 }
@@ -1612,7 +1626,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                 const uint32_t k = lane - s * 3u;
                 const uint32_t fe = __ldg(faceEdges + __ldg(faceHashSlots + h0 * 8u + s) * 3u + k);
                 if (fe > e) {
-                    dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                    dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                 }
             }
             if (h1 != h0) {
@@ -1623,7 +1637,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                     const uint32_t k = lane - s * 3u;
                     const uint32_t fe = __ldg(faceEdges + __ldg(faceHashSlots + h1 * 8u + s) * 3u + k);
                     if (fe > e) {
-                        dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                        dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                     }
                 }
             }
@@ -1636,7 +1650,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
         if (hasRevE) {
             dirty = false;
             if (lane < 4u) {
-                dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myRev, edgeGeo, top);
+                dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myRev, edgeGeo, top);
             }
             if (__any_sync(0xFFFFFFFFu, dirty)) {
                 mergeWarpEeTop4(top, trackR2);
@@ -1664,7 +1678,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                     if (ne < e) {
                         atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + j + lane) & 3u)], e);
                     } else {
-                        dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
+                        dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
                     }
                 }
             }
@@ -1688,7 +1702,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
     }
 }
 
-template <bool kCompactAdj, bool kFastMode>
+template <int kAdj, bool kFastMode>
 static void dispatchStProp(
     const StCudaParams& params,
     const float* d_pos,
@@ -1725,7 +1739,7 @@ static void dispatchStProp(
     const uint32_t vtBlocks = (params.vertexCount * 4u + 127u) / 128u;
     if (vtBlocks > 0u) {
         if (alwaysHash) {
-            st_prop_vt_kernel<kCompactAdj, true, kFastMode><<<vtBlocks, 128, 0, stream>>>(
+            st_prop_vt_kernel<kAdj, true, kFastMode><<<vtBlocks, 128, 0, stream>>>(
                 params, d_pos, d_stFaceGeo, d_vertGraph8, d_vertAdj8, d_faceAdj4,
                 d_faceHashCount, d_faceHashSlots,
                 d_vtCandIn, d_vtCandOut,
@@ -1734,7 +1748,7 @@ static void dispatchStProp(
                 d_vertFace2, d_vtRevIn, d_vtRevOut
             );
         } else {
-            st_prop_vt_kernel<kCompactAdj, false, kFastMode><<<vtBlocks, 128, 0, stream>>>(
+            st_prop_vt_kernel<kAdj, false, kFastMode><<<vtBlocks, 128, 0, stream>>>(
                 params, d_pos, d_stFaceGeo, d_vertGraph8, d_vertAdj8, d_faceAdj4,
                 d_faceHashCount, d_faceHashSlots,
                 d_vtCandIn, d_vtCandOut,
@@ -1751,7 +1765,7 @@ static void dispatchStProp(
         // canonical reverse-hint priority when colliding on the same destination slot.
         const uint32_t longRaw = (params.edgeCount + 3u) / 4u;
         const uint32_t longBlocks = (longRaw < 256u) ? longRaw : 256u;
-        st_prop_ee_long_kernel<kCompactAdj><<<longBlocks, 128, 0, stream>>>(
+        st_prop_ee_long_kernel<kAdj><<<longBlocks, 128, 0, stream>>>(
             params, d_stEdgeGeo, d_edgeAdj8,
             d_vtCandOut, d_faceEdges,
             d_eeCandIn, d_eeCandOut,
@@ -1763,7 +1777,7 @@ static void dispatchStProp(
         );
 
         if (alwaysHash) {
-            st_prop_ee_kernel<kCompactAdj, true, kFastMode><<<eeBlocks, 128, 0, stream>>>(
+            st_prop_ee_kernel<kAdj, true, kFastMode><<<eeBlocks, 128, 0, stream>>>(
                 params, d_stEdgeGeo, d_edgeAdj8,
                 d_vtCandOut, d_faceEdges,
                 d_eeCandIn, d_eeCandOut,
@@ -1773,7 +1787,7 @@ static void dispatchStProp(
                 d_eeRevIn, d_eeRevOut, d_stLongState
             );
         } else {
-            st_prop_ee_kernel<kCompactAdj, false, kFastMode><<<eeBlocks, 128, 0, stream>>>(
+            st_prop_ee_kernel<kAdj, false, kFastMode><<<eeBlocks, 128, 0, stream>>>(
                 params, d_stEdgeGeo, d_edgeAdj8,
                 d_vtCandOut, d_faceEdges,
                 d_eeCandIn, d_eeCandOut,
@@ -1791,6 +1805,7 @@ cudaError_t launchStKnn(
     bool cflCheck,
     bool forgetBuild,
     bool compactAdj,
+    bool ringMore,
     bool fastMode,
     const float* d_pos,
     float4* d_stPrevPos4,
@@ -1850,9 +1865,11 @@ cudaError_t launchStKnn(
         d_vtRevIn, d_vtRevOut, d_eeRevIn, d_eeRevOut, \
         d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, stream)
     if (compactAdj) {
-        if (fastMode) { DISPATCH_ST(true, true); } else { DISPATCH_ST(true, false); }
+        if (fastMode) { DISPATCH_ST(kAdjCompact, true); } else { DISPATCH_ST(kAdjCompact, false); }
+    } else if (ringMore) {
+        if (fastMode) { DISPATCH_ST(kAdjRowMore, true); } else { DISPATCH_ST(kAdjRowMore, false); }
     } else {
-        if (fastMode) { DISPATCH_ST(false, true); } else { DISPATCH_ST(false, false); }
+        if (fastMode) { DISPATCH_ST(kAdjRow, true); } else { DISPATCH_ST(kAdjRow, false); }
     }
     #undef DISPATCH_ST
     return cudaGetLastError();
