@@ -8,16 +8,22 @@ constant uint CAND_STRIDE = FCD_CAND_STRIDE;
 constant uint CAND_K = FCD_CAND_K;
 constant uint HASH_SLOTS_VT = FCD_HASH_SLOTS_VT;
 constant float LOCAL_CREASE_R2 = FCD_LOCAL_CREASE_R2;
+// Wide scan (st_prop_ee only): a short edge's EE list with an open slot whose midpoint bucket holds more
+// than this many faces (the 8-slot reservoir sample dropped some) also scans the other 7 of the 8 cells
+// nearest the midpoint. Compiled out by kWideScan = false (the Tier-3 fastBudget preset).
+constant uint ST_WIDE_SCAN_MIN_FILL = 16u;
 
 // Compile-time specializations bound by CollisionPipelines.swift:
 //   0: kAlwaysHash  — hash is guaranteed active this substep (strips off-hash/CFL branches)
 //   1: kRemap       — buffers are physically re-indexed in Morton order
 //   2: kCompactTopo — vertAdj8/vertGraph8/faceAdj4/edgeAdj8 are stored as Int16 signed deltas from self
 //   3: kFastMode    — Tier-3 fast propagation budget (1:1 algorithmic parity with CUDA kFastMode)
+//   5: kWideScan    — st_prop_ee runs the crowded-bucket wide scan (false in Tier-3 kFastMode)
 constant bool kAlwaysHash  [[function_constant(0)]];
 constant bool kRemap       [[function_constant(1)]];
 constant bool kCompactTopo [[function_constant(2)]];
 constant bool kFastMode    [[function_constant(3)]];
+constant bool kWideScan    [[function_constant(5)]];
 
 typedef FcdStParams StMetalParams;
 typedef FcdStFaceGeo StFaceGeo;
@@ -638,6 +644,73 @@ inline bool evalEdgeCand(
     return false;
 }
 
+inline void mergeWarpTop4(thread StTop4& top) {
+    for (ushort offset = 1u; offset <= 16u; offset <<= 1u) {
+        uint oi0 = simd_shuffle_xor(top.id0, offset);
+        float od0 = simd_shuffle_xor(top.d0, offset);
+        if (oi0 != INVALID_ID && !top.contains(oi0)) top.insert(oi0, od0);
+        uint oi1 = simd_shuffle_xor(top.id1, offset);
+        float od1 = simd_shuffle_xor(top.d1, offset);
+        if (oi1 != INVALID_ID && !top.contains(oi1)) top.insert(oi1, od1);
+        uint oi2 = simd_shuffle_xor(top.id2, offset);
+        float od2 = simd_shuffle_xor(top.d2, offset);
+        if (oi2 != INVALID_ID && !top.contains(oi2)) top.insert(oi2, od2);
+        uint oi3 = simd_shuffle_xor(top.id3, offset);
+        float od3 = simd_shuffle_xor(top.d3, offset);
+        if (oi3 != INVALID_ID && !top.contains(oi3)) top.insert(oi3, od3);
+    }
+}
+
+// Wide scan for one edge `we`, run by the whole SIMD group: lanes 0..27 cover the 7 cells of the
+// 2x2x2 midpoint block other than this step's rotation cell (4 lanes per cell, slots s and s+4),
+// seeded with the edge's current list `t`. The merge runs only if some lane inserted a candidate.
+// On return every lane holds the merged list.
+inline void wideCellScan(
+    uint we, uint extWe, constant StMetalParams& u, device const StEdgeGeo* edgeGeo,
+    device const uint* vertAdj8Raw, device const uint* faceHashCount, device const uint* faceHashSlots,
+    device const uint* faceEdges, device const uint* edgePerm, uint lane, thread StTop4& t
+) {
+    uint i0 = t.id0, i1 = t.id1, i2 = t.id2, i3 = t.id3;
+    if (lane < 28u) {
+        const StEdgeGeo g = edgeGeo[we];
+        float3 p0 = g.p0.xyz;
+        float3 p1 = g.p1.xyz;
+        float3 d1 = p1 - p0;
+        float aLenSq = dot(d1, d1);
+        float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+        float3 loP = min(p0, p1);
+        float3 hiP = max(p0, p1);
+        uint u0 = as_type<uint>(g.p0.w);
+        uint u1 = as_type<uint>(g.p1.w);
+        const DirectNeighbors adjU0 = loadVertAdj8(vertAdj8Raw, u0);
+        const DirectNeighbors adjU1 = loadVertAdj8(vertAdj8Raw, u1);
+        uint rot = ((u.detectCount * 2654435761u) >> 29) ^ (extWe & 7u);
+        uint cc = rot ^ (1u + (lane >> 2u));
+        float3 cellPos = (p0 + p1) * (0.5f * u.invHashCell)
+                       + float3(float(cc & 1u), float((cc >> 1) & 1u), float(cc >> 2)) - 0.5f;
+        uint h = hashCell3(int3(floor(cellPos)), u.hashMask);
+        uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
+        for (uint s = lane & 3u; s < cnt; s += 4u) {
+            uint feBase = faceHashSlots[h * 8u + s] * 3u;
+            for (uint k = 0u; k < 3u; k++) {
+                evalEdgeCand(extWe, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + k], edgeGeo, edgePerm, t);
+            }
+        }
+    }
+    if (simd_any(t.id0 != i0 || t.id1 != i1 || t.id2 != i2 || t.id3 != i3)) mergeWarpTop4(t);
+}
+
+inline void storeEeList(
+    device uint* eeCandOut, device const uint* edgePerm, uint e, uint extE, thread const StTop4& top,
+    thread uint4& emitE, thread uint& emitCnt
+) {
+    ((device uint4*)eeCandOut)[e] = uint4(top.id0, top.id1, top.id2, top.id3);
+    if (top.id0 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id0] : top.id0; if (ex > extE) emitE[emitCnt++] = ex; }
+    if (top.id1 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id1] : top.id1; if (ex > extE) emitE[emitCnt++] = ex; }
+    if (top.id2 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id2] : top.id2; if (ex > extE) emitE[emitCnt++] = ex; }
+    if (top.id3 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id3] : top.id3; if (ex > extE) emitE[emitCnt++] = ex; }
+}
+
 // ---------- Kernel 3a: Short-Edge VT-Face-Derived + Graph-JFA EE Propagation ----------
 kernel void st_prop_ee(
     constant StMetalParams& u [[buffer(0)]],
@@ -670,6 +743,10 @@ kernel void st_prop_ee(
     uint4 emitE = uint4(INVALID_ID);
     uint emitCnt = 0u;
     uint extE = e;
+    StTop4 top;
+    bool listOut = false;
+    bool wideLane = false;
+    if (kWideScan) top.init(u.queryRadius * u.queryRadius);
 
     if (e < u.edgeCount) {
         const StEdgeGeo self = edgeGeo[e];
@@ -712,7 +789,6 @@ kernel void st_prop_ee(
                 const DirectNeighbors adjU0 = loadVertAdj8(vertAdj8Raw, u0);
                 const DirectNeighbors adjU1 = loadVertAdj8(vertAdj8Raw, u1);
 
-                StTop4 top;
                 top.init(trackR2);
 
                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, edgeGeo, edgePerm, top);
@@ -812,6 +888,10 @@ kernel void st_prop_ee(
                     if (openSlot || sentReverse) {
                         device const uint* activeHashCount = faceHashCount + doHashFlag[5] * u.hashBuckets;
                         float3 cellPos = (p0 + p1) * (0.5f * u.invHashCell);
+                        if (kWideScan) {
+                            wideLane = openSlot &&
+                                       activeHashCount[hashCell3(int3(floor(cellPos)), u.hashMask)] > ST_WIDE_SCAN_MIN_FILL;
+                        }
                         if (openSlot) {
                             uint rot = ((u.detectCount * 2654435761u) >> 29) ^ (extE & 7u);
                             cellPos += float3(float(rot & 1u), float((rot >> 1) & 1u), float(rot >> 2)) - 0.5f;
@@ -885,13 +965,32 @@ kernel void st_prop_ee(
                     }
                 }
 
-                ((device uint4*)eeCandOut)[e] = uint4(top.id0, top.id1, top.id2, top.id3);
-                if (top.id0 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id0] : top.id0; if (ex > extE) emitE[emitCnt++] = ex; }
-                if (top.id1 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id1] : top.id1; if (ex > extE) emitE[emitCnt++] = ex; }
-                if (top.id2 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id2] : top.id2; if (ex > extE) emitE[emitCnt++] = ex; }
-                if (top.id3 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id3] : top.id3; if (ex > extE) emitE[emitCnt++] = ex; }
+                if (kWideScan) {
+                    listOut = true;
+                } else {
+                    storeEeList(eeCandOut, edgePerm, e, extE, top, emitE, emitCnt);
+                }
             }
         }
+    }
+
+    if (kWideScan) {
+        // Deferred wide scans: one cooperative SIMD-group pass per flagged lane, so the hot path above
+        // keeps its register footprint and lanes without a wide scan pay only the ballot.
+        uint wideMask = uint(simd_vote::vote_t(simd_ballot(wideLane)));
+        while (wideMask != 0u) {
+            ushort src = ushort(ctz(wideMask));
+            wideMask &= wideMask - 1u;
+            StTop4 t;
+            t.id0 = simd_shuffle(top.id0, src); t.d0 = simd_shuffle(top.d0, src);
+            t.id1 = simd_shuffle(top.id1, src); t.d1 = simd_shuffle(top.d1, src);
+            t.id2 = simd_shuffle(top.id2, src); t.d2 = simd_shuffle(top.d2, src);
+            t.id3 = simd_shuffle(top.id3, src); t.d3 = simd_shuffle(top.d3, src);
+            wideCellScan(simd_shuffle(e, src), simd_shuffle(extE, src), u, edgeGeo, vertAdj8Raw,
+                         faceHashCount + doHashFlag[5] * u.hashBuckets, faceHashSlots, faceEdges, edgePerm, lane, t);
+            if (lane == src) top = t;
+        }
+        if (listOut) storeEeList(eeCandOut, edgePerm, e, extE, top, emitE, emitCnt);
     }
 
     uint sgTotal = simd_sum(emitCnt);

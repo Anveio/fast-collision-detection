@@ -60,7 +60,7 @@ final class CollisionPipelines {
     let psoStPackInsert: MTLComputePipelineState
     let psoStPackInsertRemap: MTLComputePipelineState
     // Indexed by (alwaysHash ? 4 : 0) | (remap ? 2 : 0) | (compactTopo ? 1 : 0).
-    // Fast-mode PSOs are compiled lazily on first use so default users pay zero startup cost.
+    // Standard EE PSOs compile with kWideScan = true; fast-mode PSOs are compiled lazily with kFastMode = true, kWideScan = false.
     private let psoStVtTable: [MTLComputePipelineState]
     private let psoStEeTable: [MTLComputePipelineState]
     private var psoStVtFastTable: [MTLComputePipelineState?]
@@ -69,17 +69,19 @@ final class CollisionPipelines {
 
     private static func buildStPso(
         device: MTLDevice, stLib: MTLLibrary, name: String,
-        alwaysHash: Bool, remap: Bool, compactTopo: Bool, fastMode: Bool
+        alwaysHash: Bool, remap: Bool, compactTopo: Bool, fastMode: Bool, wideScan: Bool = false
     ) throws -> MTLComputePipelineState {
         let fcv = MTLFunctionConstantValues()
         var h = alwaysHash
         var r = remap
         var c = compactTopo
         var fm = fastMode
+        var w = wideScan
         fcv.setConstantValue(&h, type: .bool, index: 0)
         fcv.setConstantValue(&r, type: .bool, index: 1)
         fcv.setConstantValue(&c, type: .bool, index: 2)
         fcv.setConstantValue(&fm, type: .bool, index: 3)
+        fcv.setConstantValue(&w, type: .bool, index: 5)
         let fn = try stLib.makeFunction(name: name, constantValues: fcv)
         return try device.makeComputePipelineState(function: fn)
     }
@@ -106,7 +108,7 @@ final class CollisionPipelines {
         if let cached = psoStEeFastTable[idx] { return cached }
         let pso = try! Self.buildStPso(
             device: device, stLib: stLib, name: "st_prop_ee",
-            alwaysHash: doHash, remap: remap, compactTopo: compact, fastMode: true
+            alwaysHash: doHash, remap: remap, compactTopo: compact, fastMode: true, wideScan: false
         )
         psoStEeFastTable[idx] = pso
         return pso
@@ -164,10 +166,12 @@ final class CollisionPipelines {
         let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
         let gridLib = try device.makeLibrary(source: gridSrc, options: opts)
 
-        func makeStPso(_ name: String, alwaysHash: Bool, remap: Bool, compactTopo: Bool, fastMode: Bool = false) throws -> MTLComputePipelineState {
+        func makeStPso(_ name: String, alwaysHash: Bool, remap: Bool, compactTopo: Bool,
+                       fastMode: Bool = false, wideScan: Bool = false) throws -> MTLComputePipelineState {
             try Self.buildStPso(
                 device: device, stLib: stLib, name: name,
-                alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo, fastMode: fastMode
+                alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo,
+                fastMode: fastMode, wideScan: wideScan
             )
         }
 
@@ -187,7 +191,7 @@ final class CollisionPipelines {
             let remap       = (idx & 2) != 0
             let compactTopo = (idx & 1) != 0
             vtPsos.append(try makeStPso("st_prop_vt", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
-            eePsos.append(try makeStPso("st_prop_ee", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
+            eePsos.append(try makeStPso("st_prop_ee", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo, wideScan: true))
             eeLongPsos.append(try makeStPso("st_prop_ee_long", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
         }
         psoStVtTable = vtPsos
