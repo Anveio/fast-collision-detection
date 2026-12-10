@@ -89,6 +89,7 @@ cudaError_t launchStKnn(
     bool cflCheck,
     bool forgetBuild,
     bool compactAdj,
+    bool fastMode,
     const float* d_pos,
     float4* d_stPrevPos4,
     uint32_t* d_stDoHashFlag,
