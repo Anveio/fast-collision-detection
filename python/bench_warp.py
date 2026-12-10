@@ -97,7 +97,7 @@ def check_pairs(vt, ee, faces, edges, vertex_count):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenes", nargs="*", type=int, default=list(range(12)))
+    parser.add_argument("--scenes", nargs="*", type=int, default=list(range(13)))
     parser.add_argument("--backends", nargs="+", choices=("warp", "warp-fast", "meshlet-warp", "st-knn", "bvh8"), default=["warp", "st-knn", "bvh8"])
     parser.add_argument("--skip-quality", action="store_true")
     parser.add_argument("--repeats", type=int, default=5)
@@ -105,8 +105,8 @@ def main():
     arguments = parser.parse_args()
     if arguments.repeats < 1:
         parser.error("--repeats must be positive")
-    if not arguments.scenes or any(index < 0 or index >= 12 for index in arguments.scenes):
-        parser.error("--scenes must select Suite v3 indices 0 through 11")
+    if not arguments.scenes or any(index < 0 or index >= 13 for index in arguments.scenes):
+        parser.error("--scenes must select Suite v3 indices 0 through 12")
     wp.init()
     suite = ReferenceSuite()
     root = Path(__file__).resolve().parents[1]

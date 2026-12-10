@@ -587,6 +587,33 @@ inline std::vector<Scenario> makeScenarios() {
         });
     }
 
+    // S13: 8K Approaching Impact (two initially separated sheets closing at 0.20r/step each ->
+    // 0.40r/step relative closing, landing in the mid-stride blind window to catch unsafe >0.5r CFL)
+    out.push_back(Scenario{
+        "8K Approaching Impact", r8, f8, 0.0075f, 30, {15, 21, 27},
+        [r8, dt](int step) {
+            std::vector<float> p = r8;
+            const int n = 64 * 64;
+            const float qR = 0.0075f;
+            const int phase = step % 6;
+            const int distFromPeak = std::abs(phase - 3);
+            const float halfGap = 0.5f * qR * (0.20f + 0.40f * static_cast<float>(distFromPeak));
+            const float yMid = 0.00225f;
+            const float t = static_cast<float>(step) * dt;
+            for (int layer = 0; layer < 2; ++layer) {
+                const float sign = (layer == 0) ? -1.0f : 1.0f;
+                for (int idx = 0; idx < n; ++idx) {
+                    const int v = layer * n + idx;
+                    const float x = r8[v * 3], z = r8[v * 3 + 2];
+                    p[v * 3 + 0] = x + sign * 0.05f * t;
+                    p[v * 3 + 1] = yMid + sign * halfGap + 0.0008f * std::sin(12.0f * x + 14.0f * t * sign) * std::cos(10.0f * z);
+                    p[v * 3 + 2] = z + sign * 0.03f * t;
+                }
+            }
+            return p;
+        }
+    });
+
     return out;
 }
 

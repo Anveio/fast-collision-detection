@@ -21,8 +21,8 @@ from warp_geometry import edge_distance_squared, insert_contact, triangle_distan
 wp.set_module_options({"enable_backward": False, "fast_math": True, "default_grid_stride": False})
 
 MS_DISC_STRIDE = wp.constant(6)
-MS_CFL_STEP_SQ = wp.constant(0.55 * 0.55)
-MS_CFL_CUM_SQ = wp.constant(1.25 * 1.25)
+MS_CFL_STEP_SQ = wp.constant(0.45 * 0.45)
+MS_CFL_CUM_SQ = wp.constant(0.45 * 0.45)
 
 
 @wp.func

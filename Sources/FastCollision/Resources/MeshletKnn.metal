@@ -8,8 +8,8 @@ constant float MS_CREASE_R2           = 0.0024f * 0.0024f; // 2.4mm crease guard
 constant uint  MS_VT_SG_PER_TG        = 2u;                // 64 threads/TG in discovery VT
 constant uint  MS_CAND_CAP            = 64u;               // per-SIMDgroup meshlet candidate queue in SRAM
 constant uint  MS_DISC_STRIDE         = 6u;                // full discovery every 6th step (plus CFL triggers)
-constant float MS_CFL_CUM_SCALE_SQ    = 1.25f * 1.25f;     // cumulative displacement trigger (in r^2)
-constant float MS_CFL_STEP_SCALE_SQ   = 0.55f * 0.55f;     // per-step displacement trigger (in r^2)
+constant float MS_CFL_CUM_SCALE_SQ    = 0.45f * 0.45f;     // cumulative displacement trigger (2*0.45r < r no-tunneling bound)
+constant float MS_CFL_STEP_SCALE_SQ   = 0.45f * 0.45f;     // per-step displacement trigger (in r^2)
 constant float MS_EE_REVGATE_SCALE_SQ = 0.58f * 0.58f;     // reverse-scatter AABB gap gate (in r^2)
 #ifndef MS_HIGH_RECALL
 #define MS_HIGH_RECALL 0

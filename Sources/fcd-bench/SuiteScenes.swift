@@ -1,4 +1,4 @@
-// Canonical Suite v3 benchmark scenes (12 dynamic over-time trajectories).
+// Canonical Suite v3 benchmark scenes (13 dynamic over-time trajectories).
 //
 // SINGLE SOURCE OF TRUTH for the Apple Metal side of the benchmark. Every Metal consumer uses
 // this file instead of carrying its own copy of the scene generators:
@@ -540,5 +540,32 @@ func makeScenarios() -> [Scenario] {
         return out
     }
 
-    return [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12]
+    // S13: 8K Approaching Impact (two initially separated sheets closing at 0.20r/step each ->
+    // 0.40r/step relative closing, landing in the mid-stride blind window to catch unsafe >0.5r CFL)
+    let s13 = Scenario(
+        name: "8K Approaching Impact",
+        restPos: r8, faces: f8, queryRadius: 0.0075, steps: 30, evalSteps: [15, 21, 27]
+    ) { step in
+        var out = r8
+        let n = 64 * 64
+        let qR: Float = 0.0075
+        let phase = step % 6
+        let distFromPeak = abs(phase - 3)
+        let halfGap = 0.5 * qR * (0.20 + 0.40 * Float(distFromPeak))
+        let yMid: Float = 0.00225
+        let t = Float(step) * dt
+        for layer in 0..<2 {
+            let sign: Float = (layer == 0) ? -1.0 : 1.0
+            for idx in 0..<n {
+                let v = layer * n + idx
+                let x = r8[v * 3], z = r8[v * 3 + 2]
+                out[v * 3 + 0] = x + sign * 0.05 * t
+                out[v * 3 + 1] = yMid + sign * halfGap + 0.0008 * sin(12.0 * x + 14.0 * t * sign) * cos(10.0 * z)
+                out[v * 3 + 2] = z + sign * 0.03 * t
+            }
+        }
+        return out
+    }
+
+    return [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13]
 }

@@ -28,8 +28,8 @@ static constexpr uint32_t MS_INVALID_ID            = 0xFFFFFFFFu;
 static constexpr uint32_t MS_LOCAL_BIT             = 0x80000000u;
 static constexpr uint32_t MS_ID_MASK               = 0x7FFFFFFFu;
 static constexpr float    MS_CREASE_R2             = 0.0024f * 0.0024f;
-static constexpr float    MS_CFL_CUM_SCALE_SQ      = 1.25f * 1.25f;
-static constexpr float    MS_CFL_STEP_SCALE_SQ     = 0.55f * 0.55f;
+static constexpr float    MS_CFL_CUM_SCALE_SQ      = 0.45f * 0.45f;
+static constexpr float    MS_CFL_STEP_SCALE_SQ     = 0.45f * 0.45f;
 static constexpr float    MS_EE_REVGATE_SCALE_SQ   = 0.58f * 0.58f;
 
 struct MeshletParams {

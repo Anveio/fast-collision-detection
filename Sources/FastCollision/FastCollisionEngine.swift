@@ -215,6 +215,8 @@ public final class FastCollisionEngine {
     private var stDetectCount: UInt32 = 0
     private var bvhDetectCount: UInt32 = 0
     private var lastBvhDetectStep: UInt32 = 0
+    private var meshletDetectCount: UInt32 = 0
+    private var lastMeshletDetectStep: UInt32 = 0
 
     private struct Bvh8Buffers {
         let faceVerts: MTLBuffer
@@ -687,6 +689,9 @@ public final class FastCollisionEngine {
         stepCounter = 0
         stDetectCount = 0
         bvhDetectCount = 0
+        lastBvhDetectStep = 0
+        meshletDetectCount = 0
+        lastMeshletDetectStep = 0
     }
 
     /// Zero-copy GPU encoding directly into the caller's `MTLComputeCommandEncoder`.
@@ -719,8 +724,15 @@ public final class FastCollisionEngine {
         let maxEe = UInt32(overrideMaxEe ?? eeCapacity)
 
         if config.backend == .meshletKnn {
+            let step = stepCounter
             stepCounter &+= 1
-            try! ensureMeshletKnn(queryRadius: qR).encodeDetect(
+            let mk = try! ensureMeshletKnn(queryRadius: qR)
+            if meshletDetectCount > 0 && step &- lastMeshletDetectStep != 1 {
+                mk.reset()
+            }
+            meshletDetectCount &+= 1
+            lastMeshletDetectStep = step
+            mk.encodeDetect(
                 encoder: enc, positions: bufPos, queryRadius: qR,
                 vtPairV: vtPairV, vtPairF: vtPairF, eePair0: eePair0, eePair1: eePair1,
                 counters: counters, maxVtPairs: maxVt, maxEePairs: maxEe

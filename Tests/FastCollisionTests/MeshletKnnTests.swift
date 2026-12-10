@@ -118,4 +118,55 @@ final class MeshletKnnTests: XCTestCase {
         let highRes = engine.detect(positions: folded)
         XCTAssertTrue(zip(highRes.ee0, highRes.ee1).contains { $0 == expLo && $1 == expHi })
     }
+
+    func testApproachingSheetsNeverTunnelThroughReuseWindow() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
+        // Two initially separated triangles (> r, empty cache on step 0) approaching symmetrically
+        // at 0.20r/step each (0.40r/step relative closing). By step 3 gap is 0.20r (< 0.5r) while
+        // cumulative per-vertex displacement is 0.60r: must trigger CFL discovery before tunneling.
+        let qR: Float = 0.01
+        func makeFrame(gap: Float) -> [Float] {
+            let h = 0.5 * gap
+            return [
+                -0.02, -h, -0.02,   0.02, -h, -0.02,   0.0, -h, 0.02,
+                -0.02,  h, -0.02,   0.02,  h, -0.02,   0.0,  h, 0.02,
+            ]
+        }
+        let faces: [UInt32] = [0, 1, 2, 3, 4, 5]
+        let mesh = CollisionMesh(restPositions: makeFrame(gap: 1.4 * qR), faces: faces)
+        let config = CollisionConfig(backend: .meshletKnn, queryRadius: qR, maxVtPairs: 128, maxEePairs: 128)
+        let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+
+        let gaps: [Float] = [1.4 * qR, 1.0 * qR, 0.6 * qR, 0.2 * qR]
+        var lastRes: CollisionResult?
+        for g in gaps {
+            lastRes = engine.detect(positions: makeFrame(gap: g), queryRadius: qR)
+        }
+        XCTAssertGreaterThan(lastRes?.vtV.count ?? 0, 0, "Expected VT contacts before approaching sheets cross")
+        XCTAssertGreaterThan(lastRes?.ee0.count ?? 0, 0, "Expected EE contacts before approaching sheets cross")
+    }
+
+    func testBackendSwitchResetsMeshletTemporalState() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
+        let qR: Float = 0.01
+        let farPos: [Float] = [
+            -0.02, -0.01, -0.02,   0.02, -0.01, -0.02,   0.0, -0.01, 0.02,
+            -0.02,  0.01, -0.02,   0.02,  0.01, -0.02,   0.0,  0.01, 0.02,
+        ]
+        let nearPos: [Float] = [
+            -0.02, -0.001, -0.02,  0.02, -0.001, -0.02,  0.0, -0.001, 0.02,
+            -0.02,  0.001, -0.02,  0.02,  0.001, -0.02,  0.0,  0.001, 0.02,
+        ]
+        let faces: [UInt32] = [0, 1, 2, 3, 4, 5]
+        let mesh = CollisionMesh(restPositions: farPos, faces: faces)
+        let engine = try FastCollisionEngine(device: device, mesh: mesh,
+                                             config: CollisionConfig(backend: .meshletKnn, queryRadius: qR, maxVtPairs: 128, maxEePairs: 128))
+        _ = engine.detect(positions: farPos, queryRadius: qR)
+        engine.config.backend = .stKnn
+        _ = engine.detect(positions: nearPos, queryRadius: qR)
+        engine.config.backend = .meshletKnn
+        let res = engine.detect(positions: nearPos, queryRadius: qR)
+        XCTAssertGreaterThan(res.vtV.count, 0, "Switching back to meshlet-knn must reset stale temporal state")
+        XCTAssertGreaterThan(res.ee0.count, 0, "Switching back to meshlet-knn must reset stale temporal state")
+    }
 }
