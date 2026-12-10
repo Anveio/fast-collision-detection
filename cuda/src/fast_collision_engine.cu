@@ -6,6 +6,7 @@
 #include "meshlet_knn.cuh"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -280,11 +281,11 @@ public:
             d_vertAdj8Compact = uploadDevice(vertAdjCompact);
         }
 
-        // ST-kNN buffers
+        // ST-kNN buffers (fcd_core_choose_hash_buckets returns a power of 2 >= 16384)
         const uint32_t hb = fcd_core_choose_hash_buckets(f, e);
         hashBuckets = hb;
 
-        d_faceHashCount = allocZeroDevice<uint32_t>(hb);
+        d_faceHashCount = allocZeroDevice<uint32_t>(static_cast<size_t>(hb) * 2u);
         d_faceHashSlots = allocZeroDevice<uint32_t>(static_cast<size_t>(hb) * 8u);
         // Per-step packed geometry: 48 bytes per face, 32 per edge (StFaceGeo / StEdgeGeo). Every
         // ST-kNN step rewrites all of it before reading, so it is left uninitialised.
@@ -299,10 +300,10 @@ public:
         d_eeRevA        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
         d_eeRevB        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
         d_stPrevPos4    = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
-        // [0..1] ping-pong CFL refresh flags, [2] step of last hash build, [3] its 1/cell (bits).
-        d_stDoHashFlag    = allocZeroDevice<uint32_t>(4);
-        // [0] long-edge queue count, [1] warp work-stealing cursor.
-        d_stLongState     = allocZeroDevice<uint32_t>(2);
+        // [0..1] ping-pong CFL flags, [2] last build step, [3] its 1/cell (bits), [4] prev hash buf, [5] cur hash buf.
+        d_stDoHashFlag    = allocZeroDevice<uint32_t>(6);
+        // [0..1] slot 0 (long-edge queue count, warp cursor), [2..3] slot 1 (count, cursor).
+        d_stLongState     = allocZeroDevice<uint32_t>(4);
         d_stLongEdgeQueue = allocDevice<uint32_t>(std::max<uint32_t>(1u, e));
 
         // BVH8 layout + component-aware spatial-median ordering (shared C++17 core)
@@ -647,8 +648,9 @@ public:
         ok = cudaOk(cudaMemsetAsync(d_eeRevB, 0xFF, eeBytes, stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_bvh8FastFlag, 0, sizeof(uint32_t), stream)) && ok;
-        ok = cudaOk(cudaMemsetAsync(d_stDoHashFlag, 0, 4 * sizeof(uint32_t), stream)) && ok;
-        ok = cudaOk(cudaMemsetAsync(d_stLongState, 0, 2 * sizeof(uint32_t), stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_stDoHashFlag, 0, 6 * sizeof(uint32_t), stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_stLongState, 0, 4 * sizeof(uint32_t), stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_faceHashCount, 0, static_cast<size_t>(hashBuckets) * 2u * sizeof(uint32_t), stream)) && ok;
         if (d_bvh8PrevVt && d_bvh8PrevEe) {
             ok = cudaOk(cudaMemsetAsync(d_bvh8PrevVt, 0xFF, static_cast<size_t>(mesh.vertexCount) * bvhTopK * sizeof(uint32_t), stream)) && ok;
             ok = cudaOk(cudaMemsetAsync(d_bvh8PrevEe, 0xFF, static_cast<size_t>(mesh.edgeCount) * bvhTopK * sizeof(uint32_t), stream)) && ok;
@@ -827,6 +829,8 @@ public:
         if (stFastBudget) {
             stU.doHash |= FCD_ST_FLAG_FAST_BUDGET;
         }
+        assert(stU.hashBuckets == hashBuckets && (hashBuckets & 3u) == 0u);
+        assert(((stU.doHash & FCD_ST_FLAG_FAST_BUDGET) != 0u) == stFastBudget);
         const bool ping = (pingIdx == 0u);
         const uint32_t* vtIn     = ping ? d_vtCandA : d_vtCandB;
         uint32_t*       vtOut    = ping ? d_vtCandB : d_vtCandA;
@@ -841,7 +845,7 @@ public:
             ? static_cast<const void*>(d_vertAdj8Compact)
             : static_cast<const void*>(d_vertAdj8);
         const cudaError_t err = launchStKnn(
-            stU, cflCheck, forgetBuild, canCompactVertAdj8,
+            stU, cflCheck, forgetBuild, canCompactVertAdj8, stFastBudget,
             d_pos, d_stPrevPos4, d_stDoHashFlag,
             d_stLongState, d_stLongEdgeQueue,
             d_faces, d_edges,

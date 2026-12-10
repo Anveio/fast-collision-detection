@@ -481,7 +481,7 @@ public final class FastCollisionEngine {
         let hb = fcd_core_choose_hash_buckets(UInt32(f), UInt32(e))
         self.hashBuckets = hb
 
-        bufFaceHashCount = Self.makeZeroBuf(device, Int(hb) * 4)
+        bufFaceHashCount = Self.makeZeroBuf(device, Int(hb) * 2 * 4)
         bufFaceHashSlots = Self.makeZeroBuf(device, Int(hb) * 8 * 4)
         bufVtCandA       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
         bufVtCandB       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
@@ -492,12 +492,10 @@ public final class FastCollisionEngine {
         bufEeRevA         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
         bufEeRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
         bufStPrevPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
-        // [0..1] ping-pong CFL refresh flags, [2] step of last hash build, [3] its 1/cell (bits).
-        bufStDoHashFlag   = Self.makeZeroBuf(device, 16)
-        // [0..1] ping-pong st_clear_hash indirect args, [2..3] ping-pong st_prop_ee_long indirect args.
+        // [0..1] ping-pong CFL flags, [2] last build step, [3] its 1/cell (bits), [4] prev hash buf, [5] cur hash buf.
+        bufStDoHashFlag   = Self.makeZeroBuf(device, 24)
+        // [0..1] ping-pong st_prop_ee_long indirect args.
         bufStIndirectArgs = Self.makeBuf(device, [
-            UInt32(0), 1, 1, 0,
-            UInt32(0), 1, 1, 0,
             UInt32(0), 1, 1, 0,
             UInt32(0), 1, 1, 0
         ])
@@ -779,9 +777,10 @@ public final class FastCollisionEngine {
         memset(bufBvh8FastFlag.contents(), 0, 16)
         if config.backend == .bvh8 { bvh8Buffers.resetWarmStart() }
         if config.backend == .gridHash { gridHashBuffers.resetWarmStart() }
-        memset(bufStDoHashFlag.contents(), 0, 16)
+        memset(bufFaceHashCount.contents(), 0, Int(hashBuckets) * 2 * 4)
+        memset(bufStDoHashFlag.contents(), 0, 24)
         let indPtr = bufStIndirectArgs.contents().assumingMemoryBound(to: UInt32.self)
-        for slot in 0..<4 {
+        for slot in 0..<2 {
             indPtr[slot * 4 + 0] = 0
             indPtr[slot * 4 + 1] = 1
             indPtr[slot * 4 + 2] = 1
@@ -1189,33 +1188,15 @@ public final class FastCollisionEngine {
         let eeRevIn  = ping ? bufEeRevA : bufEeRevB
         let eeRevOut = ping ? bufEeRevB : bufEeRevA
 
-        let clearThreads = (Int(hashBuckets) + 3) / 4
-        let clearPosThreads = stRemap ? max(clearThreads, v) : clearThreads
-        let clearPosTg = (clearPosThreads + 255) / 256
         let cflSlot = Int(stU.detectCount & 1)
         let activePos = bufStPos ?? bufPos
-        let clearPso = stRemap ? pipelines.psoStClearRemap : pipelines.psoStClear
         let cflPso = stRemap ? pipelines.psoStCflCheckRemap : pipelines.psoStCflCheck
+        let cflRan = !doHashActive && cflCheckInt != 0
+        var forgetBuild: UInt32 = 0
 
         if doHashActive {
-            var forgetBuild: UInt32 = 0
-            enc.setComputePipelineState(clearPso)
-            enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
-            enc.setBuffer(counters, offset: 0, index: 2)
-            enc.setBuffer(bufStDoHashFlag, offset: 0, index: 3)
-            enc.setBuffer(bufStIndirectArgs, offset: 0, index: 4)
-            if let stPos = bufStPos, let vertPerm = bufStVertPerm {
-                enc.setBuffer(bufPos, offset: 0, index: 5)
-                enc.setBuffer(stPos, offset: 0, index: 6)
-                enc.setBuffer(vertPerm, offset: 0, index: 7)
-            }
-            enc.setBytes(&forgetBuild, length: 4, index: 8)
-            enc.dispatchThreadgroups(MTLSize(width: clearPosTg, height: 1, depth: 1),
-                                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-            enc.memoryBarrier(scope: .buffers)
             stHashStateMayBeSet = true
-        } else if cflCheckInt != 0 {
+        } else if cflRan {
             enc.setComputePipelineState(cflPso)
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(bufPos, offset: 0, index: 1)
@@ -1231,46 +1212,23 @@ public final class FastCollisionEngine {
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
             stHashStateMayBeSet = true
-
-            var forgetBuild: UInt32 = 0
-            enc.setComputePipelineState(pipelines.psoStClear)
-            enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
-            enc.setBuffer(counters, offset: 0, index: 2)
-            enc.setBuffer(bufStDoHashFlag, offset: 0, index: 3)
-            enc.setBuffer(bufStIndirectArgs, offset: 0, index: 4)
-            enc.setBytes(&forgetBuild, length: 4, index: 8)
-            enc.dispatchThreadgroups(indirectBuffer: bufStIndirectArgs, indirectBufferOffset: cflSlot * 16,
-                                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-            enc.memoryBarrier(scope: .buffers)
         } else {
-            var forgetBuild: UInt32 = stHashStateMayBeSet ? 1 : 0
+            forgetBuild = stHashStateMayBeSet ? 1 : 0
             stHashStateMayBeSet = false
-            enc.setComputePipelineState(clearPso)
-            enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
-            enc.setBuffer(counters, offset: 0, index: 2)
-            enc.setBuffer(bufStDoHashFlag, offset: 0, index: 3)
-            enc.setBuffer(bufStIndirectArgs, offset: 0, index: 4)
-            if let stPos = bufStPos, let vertPerm = bufStVertPerm {
-                enc.setBuffer(bufPos, offset: 0, index: 5)
-                enc.setBuffer(stPos, offset: 0, index: 6)
-                enc.setBuffer(vertPerm, offset: 0, index: 7)
-            }
-            enc.setBytes(&forgetBuild, length: 4, index: 8)
-            let tgW = stRemap ? max(1, (v + 255) / 256) : 1
-            let tpTg = stRemap ? 256 : 32
-            enc.dispatchThreadgroups(MTLSize(width: tgW, height: 1, depth: 1),
-                                     threadsPerThreadgroup: MTLSize(width: tpTg, height: 1, depth: 1))
-            enc.memoryBarrier(scope: .buffers)
         }
 
-        // Rewrite the per-step geometry records on every step. The same pass files the faces in the
-        // hash when this step refreshes it (doHash, or the CFL trigger in bufStDoHashFlag).
+        // Rewrite per-step geometry records, clear the inactive hash count buffer while filling the active one,
+        // and gather Morton-remapped vertex positions on non-CFL steps (eliminating st_clear_hash dispatch).
+        // gatherRemap is true only when stRemap && !cflRan (if cflRan, st_cfl_check already gathered into bufStPos),
+        // so kRemap gathers from bufPos via vertPerm with no double permutation.
         let geo = stGeoBuffers
-        enc.setComputePipelineState(pipelines.psoStPackInsert)
+        let gatherRemap = stRemap && !cflRan
+        precondition(!gatherRemap || (bufStPos != nil && bufStVertPerm != nil))
+        let clearThreads = (doHashActive || cflRan) ? ((Int(hashBuckets) + 3) >> 2) : 0
+        let packThreads = max(max(f, e), max(gatherRemap ? v : 0, clearThreads))
+        enc.setComputePipelineState(gatherRemap ? pipelines.psoStPackInsertRemap : pipelines.psoStPackInsert)
         enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
-        enc.setBuffer(activePos, offset: 0, index: 1)
+        enc.setBuffer(gatherRemap ? bufPos : activePos, offset: 0, index: 1)
         enc.setBuffer(bufStFaces, offset: 0, index: 2)
         enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
         enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
@@ -1280,13 +1238,20 @@ public final class FastCollisionEngine {
         enc.setBuffer(bufStDoHashFlag, offset: 0, index: 8)
         enc.setBuffer(bufStLongEdgeQueue, offset: 0, index: 9)
         enc.setBuffer(bufStIndirectArgs, offset: 0, index: 10)
-        enc.dispatchThreadgroups(MTLSize(width: max(1, (max(f, e) + 255) / 256), height: 1, depth: 1),
+        enc.setBuffer(counters, offset: 0, index: 11)
+        enc.setBytes(&forgetBuild, length: 4, index: 12)
+        if gatherRemap, let stPos = bufStPos, let vertPerm = bufStVertPerm {
+            enc.setBuffer(stPos, offset: 0, index: 13)
+            enc.setBuffer(vertPerm, offset: 0, index: 14)
+        }
+        enc.dispatchThreadgroups(MTLSize(width: max(1, (packThreads + 255) / 256), height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         enc.memoryBarrier(scope: .buffers)
 
         let alwaysHash = doHashActive
+        let fastMode = config.fastBudget
         if v > 0 {
-            enc.setComputePipelineState(pipelines.psoStVt(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            enc.setComputePipelineState(pipelines.psoStVt(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo, fastMode: fastMode))
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(activePos, offset: 0, index: 1)
             enc.setBuffer(geo.face, offset: 0, index: 2)
@@ -1336,11 +1301,11 @@ public final class FastCollisionEngine {
             if let edgePerm = bufStEdgePerm {
                 enc.setBuffer(edgePerm, offset: 0, index: 18)
             }
-            enc.dispatchThreadgroups(indirectBuffer: bufStIndirectArgs, indirectBufferOffset: (2 + cflSlot) * 16,
+            enc.dispatchThreadgroups(indirectBuffer: bufStIndirectArgs, indirectBufferOffset: cflSlot * 16,
                                      threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
 
-            enc.setComputePipelineState(pipelines.psoStEe(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            enc.setComputePipelineState(pipelines.psoStEe(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo, fastMode: fastMode))
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(geo.edge, offset: 0, index: 1)
             enc.setBuffer(bufStEdgeAdj8, offset: 0, index: 3)
@@ -1360,6 +1325,7 @@ public final class FastCollisionEngine {
             if let edgePerm = bufStEdgePerm {
                 enc.setBuffer(edgePerm, offset: 0, index: 17)
             }
+            enc.setBuffer(bufStIndirectArgs, offset: 0, index: 18)
             enc.dispatchThreadgroups(MTLSize(width: (e + 127) / 128, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         }
