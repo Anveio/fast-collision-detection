@@ -788,10 +788,6 @@ __global__ void bvh8_query_both_kernel(
         const bool active = (qIdx < edgeU.primCount);
         const uint4 ev = active ? __ldg(edgeVertsOrdered + qIdx) : make_uint4(0u, 0u, 0u, 0u);
         const uint32_t u0 = ev.x, u1 = ev.y, origE = ev.z;
-        const uint4 u0a0 = active ? __ldg(vertAdj8 + u0 * 2u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
-        const uint4 u0a1 = active ? __ldg(vertAdj8 + u0 * 2u + 1u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
-        const uint4 u1a0 = active ? __ldg(vertAdj8 + u1 * 2u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
-        const uint4 u1a1 = active ? __ldg(vertAdj8 + u1 * 2u + 1u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
         const float4 p04 = active ? __ldg(pos4 + u0) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         const float4 p14 = active ? __ldg(pos4 + u1) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         const float3 p0 = make_float3(p04.x, p04.y, p04.z);
@@ -887,6 +883,10 @@ __global__ void bvh8_query_both_kernel(
             }
         }
 
+        const uint4 u0a0 = hasNode ? __ldg(vertAdj8 + u0 * 2u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
+        const uint4 u0a1 = hasNode ? __ldg(vertAdj8 + u0 * 2u + 1u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
+        const uint4 u1a0 = hasNode ? __ldg(vertAdj8 + u1 * 2u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
+        const uint4 u1a1 = hasNode ? __ldg(vertAdj8 + u1 * 2u + 1u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
         // Park lanes at leaves while their neighbors finish internal traversal.
         // Every lane participates in the votes, including inactive owners.
         while (__any_sync(0xFFFFFFFFu, hasNode)) {
