@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Spatio-Temporal Top-K Collision Detection for Deformable Meshes</title>
+  <title>Spatio-Temporal Neighbor Caching for Dynamic Proximity Queries</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -225,25 +225,25 @@
 <body>
   <div class="canvas">
     <div class="paper-header">
-      <h1 class="paper-title">Spatio-Temporal Top-K Self-Collision Detection for Deformable Meshes</h1>
-      <p class="paper-sub">Crowdsourced Open Benchmark &amp; Technical Note &mdash; 29 Co-Authors (<span class="mono">fast-collision-detection</span>)</p>
+      <h1 class="paper-title">Spatio-Temporal Neighbor Caching for Dynamic Proximity Queries</h1>
+      <p class="paper-sub">Fixed-<em>K</em> Neighbor Caches Refreshed by Graph Propagation &amp; CFL-Gated Reseeding &mdash; 32 Co-Authors (<span class="mono">fast-collision-detection</span>)</p>
       <div class="paper-links">
         <a href="https://github.com/LuckyIYI/fast-collision-detection">GitHub Repo</a> &middot;
         <a href="https://github.com/LuckyIYI/fast-collision-detection/blob/main/LEADERBOARD.md">Suite v3 Leaderboard</a> &middot;
-        <a href="https://github.com/LuckyIYI/fast-collision-detection/blob/main/AUTHORS.md">Co-Authors (29)</a>
+        <a href="https://github.com/LuckyIYI/fast-collision-detection/blob/main/AUTHORS.md">Co-Authors (32)</a>
       </div>
     </div>
 
     <div class="abstract">
       <strong>Abstract.</strong>
-      Real-time cloth and thin-shell solvers execute many small substeps per frame (e.g., &Delta;<em>t</em> = 1/300 s), yet conventional broad-phase pipelines (BVH, LBVH, exact spatial hashes) rebuild or refit their structure and repeat a global spatial search every substep.
-      Because mesh trajectories are temporally coherent and contacts persist across substeps, we formulate self-collision detection as a fixed-budget <em>spatio-temporal Top-K filter</em>: each primitive maintains its <em>K</em>=4 nearest non-adjacent targets across time and refines them via bounded temporal reuse, topological propagation, and amortized spatial discovery.
+      Real-time cloth, thin-shell, and particle solvers execute many small substeps per frame (e.g., &Delta;<em>t</em> = 1/300 s), yet conventional broad-phase pipelines (BVH, LBVH, exact spatial hashes) rebuild or refit their structure and repeat a global spatial search every substep.
+      Because trajectories are temporally coherent and contacts persist across substeps, we formulate dynamic proximity queries as <strong>Spatio-Temporal Neighbor Caching (STNC)</strong>: each primitive maintains a persistent fixed-<em>K</em> (<span class="mono">K=4</span>) cache of nearest admissible targets refreshed every substep by graph propagation, bidirectional reverse-neighbor hints, and amortized CFL-gated spatial reseeding.
       We analyze the resulting recall&ndash;latency behavior through persistence (Little's law), Lipschitz critical-contact slack, a topological discovery-latency bound, and the <em>Wing Lemma</em> for triangulated sheets.
-      Across our 12-scene Suite v3 benchmark on Apple M5 (Metal) and NVIDIA Tesla T4 (CUDA &amp; Warp), our two spatio-temporal architectures&mdash;core <strong><span class="mono">st-knn</span></strong> and the 2-level FP16 <strong><span class="mono">meshlet-knn</span></strong> branch&mdash;achieve up to <strong>99.9% VT / 99.9% EE critical recall</strong> (<strong>99.7% / 99.5% Top-4</strong>) and run <strong>1.8&times;&ndash;2.8&times; faster</strong> than our optimized exact FP16 BVH8 (and <strong>11&times;&ndash;15&times; faster</strong> than uniform-grid hashing and overflow-free Newton/Warp) with zero invalid pairs.
+      Across our 13-scene Suite v3 benchmark on Apple M5 (Metal) and NVIDIA Tesla T4 (CUDA &amp; Warp), our two STNC instantiations&mdash;<strong>STNC-Hash</strong> (code backend <span class="mono">st-knn</span>) and <strong>STNC-Meshlet</strong> (2-level FP16 meshlet discovery, code backend <span class="mono">meshlet-knn</span>)&mdash;achieve up to <strong>99.9% VT / 99.9% EE critical recall</strong> (<strong>99.8% / 99.6% Top-4</strong>) and run <strong>1.5&times;&ndash;2.2&times; faster</strong> than our optimized exact FP16 BVH8 (and <strong>4.5&times;&ndash;5.5&times; faster</strong> than our Aaltonen-style flattened uniform-grid hash, or <strong>10&times;+ faster</strong> than overflow-free Newton/Warp) with zero invalid pairs.
     </div>
 
     <!-- ==================== SECTION 1: METHOD ==================== -->
-    <h2>1. Method: Unified Spatio-Temporal Top-K Principle</h2>
+    <h2>1. Method: Spatio-Temporal Neighbor Caching (STNC)</h2>
     <p>
       Let <em>Q</em> be the set of query primitives (vertices for VT, or edges for EE) and <em>T</em> be the set of target primitives (triangles for VT, or edges for EE) on a deforming mesh with positions <strong>x</strong><sub><em>t</em></sub> at substep <em>t</em>.
       Each query <em>q</em> &isin; <em>Q</em> maintains a persistent sorted cache <em>C</em><sub><em>t</em></sub>(<em>q</em>) &sube; <em>T</em> of at most <em>K</em> admissible (non-incident) targets ranked by exact distance <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>) (compared in squared form).
@@ -494,7 +494,7 @@
     </svg>
 
     <p class="cap">
-      <strong>Figure 1. Spatio-temporal Top-<em>K</em> collision pipeline.</strong>
+      <strong>Figure 1. Spatio-Temporal Neighbor Caching (STNC) pipeline.</strong>
       <strong>(a)</strong> Each query <span class="math">e<sub>q</sub></span> gathers a bounded candidate pool from temporal reuse, query-mesh neighbors, amortized spatial discovery, reverse feedback, and target adjacency.
       <strong>(b)</strong> Exact squared-distance ranking maintains a register-resident Top-<em>K</em> cache (<span class="mono">K=4</span>).
       <strong>(c)</strong> Pairs within <span class="math">r</span> emit as active contacts and seed substep <em>t</em>+1.
@@ -569,19 +569,19 @@
 
     <div class="two-col">
       <div class="card">
-        <div class="card-title">Core Branch: <span class="mono">st-knn</span> <span class="badge t2">Tier 2</span> <span class="badge t3">Tier 3</span></div>
+        <div class="card-title">STNC-Hash (<span class="mono">st-knn</span>) <span class="badge t2">Tier 2</span> <span class="badge t3">Tier 3</span></div>
         <p>
           Per-primitive persistent Top-4 caches (<span class="mono">StKnn.metal</span>, <span class="mono">st_knn.cu</span>, <span class="mono">fast_collision_warp.py</span>).
-          Uses Graph-JFA neighbor propagation, an amortized face-only lossy rotating hash with reservoir overflow (zero edge hash: EE derives candidates from endpoint VT faces + interior midpoint/quarter probes), bidirectional reverse feedback, and a <em>K</em>&minus;1 best-first Wing Frontier.
-          A single bitflag (<span class="mono">fastBudget</span>) tightens neighbor/frontier counts for Tier 3 with zero ABI break.
+          Uses Graph-JFA neighbor propagation, an amortized face-only lossy rotating hash with reservoir overflow and surface-column wide-face filing (zero edge hash: EE derives candidates from endpoint VT faces + interior midpoint/quarter probes + crowded-bucket wide scan), bidirectional reverse feedback, and a <em>K</em>&minus;1 best-first Wing Frontier.
+          A single bitflag (<span class="mono">fastBudget</span>) specializes Tier 3 with zero ABI break.
         </p>
       </div>
       <div class="card">
-        <div class="card-title">Meshlet Branch: <span class="mono">meshlet-knn</span> <span class="badge t2">Tier 2</span> <span class="badge t3">Tier 3</span></div>
+        <div class="card-title">STNC-Meshlet (<span class="mono">meshlet-knn</span>) <span class="badge t2">Tier 2</span> <span class="badge t3">Tier 3</span></div>
         <p>
           Groups the mesh into spatially coherent &le;32F/&le;32V meshlets (<span class="mono">MeshletKnn.metal</span>, <span class="mono">meshlet_knn.cu</span>, <span class="mono">meshlet_knn_warp.py</span>).
-          Runs exact 2-level FP16 <span class="mono">SuperBox32</span>/<span class="mono">MeshletBox32</span> broadphase discovery every <em>s</em>=6 substeps (or on GPU CFL trigger), and ultra-cheap Top-4 temporal re-verification in between.
-          Compile-time <span class="mono">meshletHighRecall</span> adds reverse hints, 8-neighbor SoA edge Graph-JFA, and opposite-crease seeds to win Tier 2 on both Metal and CUDA without regressing Tier 3.
+          Runs exact 2-level FP16 <span class="mono">SuperBox32</span>/<span class="mono">MeshletBox32</span> broadphase discovery every <em>s</em>=6 substeps (or on 0.45<em>r</em> GPU CFL trigger), and ultra-cheap Top-4 temporal re-verification in between.
+          Compile-time <span class="mono">meshletHighRecall</span> adds reverse hints, 8-neighbor SoA edge Graph-JFA, and opposite-crease seeds for Tier 2 on both Metal and CUDA without regressing Tier 3.
         </p>
       </div>
     </div>
@@ -639,9 +639,9 @@
         </tr>
         <tr>
           <td><strong>2-Level FP16 Meshlet Discovery</strong></td>
-          <td><span class="mono">meshlet-knn</span></td>
-          <td>Exact meshlet-vs-meshlet AABB culling via <span class="mono">SuperBox32</span>/<span class="mono">MeshletBox32</span> every <em>s</em>=6 steps (or CFL trigger), then Top-4 reuse in between</td>
-          <td>Fastest overall Tier 3 (2.34&ndash;2.57 ms) &amp; fastest Tier 2 (3.39&ndash;3.46 ms)</td>
+          <td>STNC-Meshlet</td>
+          <td>Exact meshlet-vs-meshlet AABB culling via <span class="mono">SuperBox32</span>/<span class="mono">MeshletBox32</span> every <em>s</em>=6 steps (or 0.45<em>r</em> CFL trigger), then Top-4 reuse in between</td>
+          <td>Fastest Tier 2 (3.56&ndash;3.83 ms) &amp; Tier 3 (3.03&ndash;3.25 ms) across 13 scenes</td>
         </tr>
         <tr>
           <td><strong>1-Ring Crease Guard &amp; Local Frame</strong></td>
@@ -746,16 +746,16 @@
     </table>
 
     <!-- ==================== SECTION 4: EVALUATION ==================== -->
-    <h2>4. Evaluation &mdash; Suite v3 Pareto Frontier (12 Dynamic Scenes)</h2>
+    <h2>4. Evaluation &mdash; Suite v3 Pareto Frontier (13 Dynamic Scenes)</h2>
     <p>
-      All official numbers are maintainer-verified apples-to-apples against the frozen exact CPU spatial-hash oracle across <strong>12 dynamic trajectories (Suite v3)</strong>&mdash;9 regular-grid stress scenes (8K&ndash;32K shear, impact, fold, crossing, twist, fast flick, coarse X-crossing) plus 3 unstructured, irregular-valence, ID-shuffled scenes (10K Unstructured Fold, 12K Irregular Sleeve, Coarse-on-Fine Contact)&mdash;with <strong><span class="mono">Invalid == 0</span></strong> on every scene and backend.
+      All official numbers are maintainer-verified apples-to-apples against the frozen exact CPU spatial-hash oracle across <strong>13 dynamic trajectories (Suite v3)</strong>&mdash;10 regular-grid stress scenes (8K&ndash;32K shear, impact, fold, crossing, twist, fast flick, coarse X-crossing, and 8K Approaching Impact enforcing the &le;0.5<em>r</em> no-tunneling CFL bound) plus 3 unstructured, irregular-valence, ID-shuffled scenes (10K Unstructured Fold, 12K Irregular Sleeve, Coarse-on-Fine Contact)&mdash;with <strong><span class="mono">Invalid == 0</span></strong> on every scene and backend.
     </p>
 
     <h3>4.1 Metal (<span class="mono">Apple M5</span>) &amp; CUDA (<span class="mono">NVIDIA Tesla T4</span>) &mdash; 3 Methods &times; 3 Tiers</h3>
     <table class="impl num">
       <thead>
         <tr>
-          <th>Method</th>
+          <th>Method (Code Backend)</th>
           <th>Tier</th>
           <th>Config</th>
           <th>M5 Metal ms</th>
@@ -767,64 +767,64 @@
       </thead>
       <tbody>
         <tr>
-          <td><span class="mono">bvh8</span></td>
+          <td>BVH8 (<span class="mono">bvh8</span>)</td>
           <td><span class="badge t1">Tier 1 Exact</span></td>
           <td><span class="mono">exact, s=1</span></td>
-          <td><strong>6.239</strong></td>
-          <td><strong>6.531</strong></td>
+          <td><strong>5.547</strong></td>
+          <td><strong>6.599</strong></td>
           <td>100.0%</td>
           <td>100.0%</td>
           <td>100.0% / 100.0%</td>
         </tr>
         <tr>
-          <td><span class="mono">bvh8</span></td>
+          <td>BVH8 (<span class="mono">bvh8</span>)</td>
           <td><span class="badge t3">Tier 3 Fast</span></td>
           <td><span class="mono">amort, s=2</span></td>
-          <td><strong>4.810</strong></td>
-          <td><strong>4.403</strong></td>
+          <td><strong>4.444</strong></td>
+          <td><strong>4.722</strong></td>
           <td>100.0%</td>
-          <td>98.2%</td>
-          <td>98.8% / 97.7%</td>
+          <td>98.3%</td>
+          <td>98.9% / 97.9%</td>
         </tr>
         <tr>
-          <td><span class="mono">st-knn</span></td>
+          <td><strong>STNC-Hash</strong> (<span class="mono">st-knn</span>)</td>
           <td><span class="badge t2">Tier 2 &ge;99.5%</span></td>
           <td><span class="mono">hash s=2</span></td>
-          <td><strong>4.153</strong></td>
-          <td><strong>4.319</strong></td>
+          <td><strong>4.154</strong></td>
+          <td><strong>4.637</strong></td>
           <td>99.9%</td>
           <td><strong>99.9%</strong></td>
-          <td><strong>99.7% / 99.5%</strong></td>
+          <td><strong>99.7&ndash;99.8% / 99.6%</strong></td>
         </tr>
         <tr>
-          <td><span class="mono">st-knn</span></td>
+          <td><strong>STNC-Hash</strong> (<span class="mono">st-knn</span>)</td>
           <td><span class="badge t3">Tier 3 Fast</span></td>
           <td><span class="mono">fast, s=6</span></td>
-          <td><strong>3.508</strong></td>
-          <td><strong>2.821</strong></td>
-          <td>96.2&ndash;97.4%</td>
-          <td>97.6&ndash;98.4%</td>
-          <td>94.7&ndash;96.2% / 94.7&ndash;96.0%</td>
+          <td><strong>3.105</strong></td>
+          <td><strong>3.150</strong></td>
+          <td>98.5&ndash;98.7%</td>
+          <td>99.1%</td>
+          <td>97.7&ndash;97.9% / 97.5&ndash;97.6%</td>
         </tr>
         <tr>
-          <td><span class="mono">meshlet-knn</span></td>
+          <td><strong>STNC-Meshlet</strong> (<span class="mono">meshlet-knn</span>)</td>
           <td><span class="badge t2">Tier 2 &ge;99.5%</span></td>
           <td><span class="mono">s=6, high</span></td>
-          <td><strong>3.387</strong></td>
-          <td><strong>3.119</strong></td>
+          <td><strong>3.564</strong></td>
+          <td><strong>3.828</strong></td>
           <td>99.9%</td>
-          <td>99.6&ndash;99.7%</td>
-          <td>99.4% / 98.7&ndash;98.9%</td>
+          <td>99.6&ndash;99.8%</td>
+          <td>99.7% / 99.0&ndash;99.1%</td>
         </tr>
         <tr class="sum">
-          <td><span class="mono">meshlet-knn</span></td>
+          <td><strong>STNC-Meshlet</strong> (<span class="mono">meshlet-knn</span>)</td>
           <td><span class="badge t3">Tier 3 Fast</span></td>
           <td><span class="mono">s=6</span></td>
-          <td><strong>2.569</strong></td>
-          <td><strong>2.369</strong></td>
+          <td><strong>3.250</strong></td>
+          <td><strong>3.026</strong></td>
           <td>99.9%</td>
-          <td>99.0%</td>
-          <td>99.4% / 97.4&ndash;97.5%</td>
+          <td>99.5%</td>
+          <td>99.7% / 98.4%</td>
         </tr>
       </tbody>
     </table>
@@ -845,34 +845,34 @@
       </thead>
       <tbody>
         <tr>
-          <td><strong>Warp <span class="mono">st-knn</span></strong> (<span class="mono">warp-fast</span>)</td>
+          <td><strong>STNC-Hash</strong> (Warp <span class="mono">warp-fast</span>)</td>
           <td><span class="badge t2">Tier 2 &ge;99.5%</span></td>
-          <td>Tesla T4 / Suite v3</td>
-          <td><strong>6.856</strong></td>
+          <td>Tesla T4 / Suite v3 (13)</td>
+          <td><strong>7.128</strong></td>
           <td>99.9%</td>
           <td>99.6%</td>
-          <td>99.7% / 98.9%</td>
-          <td>0.31x</td>
+          <td>99.8% / 99.0%</td>
+          <td>0.30x</td>
         </tr>
         <tr>
-          <td><strong>Warp <span class="mono">meshlet-knn</span></strong> (<span class="mono">s=6</span>)</td>
+          <td><strong>STNC-Meshlet</strong> (Warp <span class="mono">s=6</span>)</td>
           <td><span class="badge t3">Tier 3 Fast</span></td>
-          <td>Tesla T4 / Suite v3</td>
-          <td><strong>4.567</strong></td>
-          <td>98.7%</td>
-          <td>98.2%</td>
-          <td>97.6% / 93.2%</td>
-          <td>0.31x</td>
+          <td>Tesla T4 / Suite v3 (13)</td>
+          <td><strong>5.163</strong></td>
+          <td>99.4%</td>
+          <td>98.9%</td>
+          <td>98.9% / 94.8%</td>
+          <td>0.30x</td>
         </tr>
         <tr>
           <td><span class="mono">grid-hash (exact)</span> (Metal / CUDA)</td>
           <td>Reference</td>
-          <td>M5 / T4 &middot; Suite v3</td>
-          <td>30.831 / 25.676</td>
-          <td>99.7%</td>
-          <td>99.1&ndash;99.2%</td>
-          <td>99.8% / 99.3%</td>
-          <td>0.31x</td>
+          <td>M5 / T4 &middot; Suite v3 (13)</td>
+          <td>17.186 / 15.592</td>
+          <td>100.0%</td>
+          <td>100.0%</td>
+          <td>100.0% / 100.0%</td>
+          <td>0.30x</td>
         </tr>
         <tr>
           <td><span class="mono">Metal Hardware RT</span> / <span class="mono">BVTT Front</span></td>
@@ -907,7 +907,7 @@
       </tbody>
     </table>
 
-    <h3>4.3 Wing-Lemma Ablation (<span class="mono">st-knn s=2</span>, RTX 5080, 12 Scenes)</h3>
+    <h3>4.3 Wing-Lemma Ablation (STNC-Hash <span class="mono">st-knn s=2</span>, RTX 5080, 12 Scenes)</h3>
     <table class="impl num">
       <thead>
         <tr>
