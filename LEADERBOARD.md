@@ -38,17 +38,17 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 | Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.599 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **5.915 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.722 ms** | 100.0% | 98.3% | 98.9% | 97.9% | PASS |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.093 ms** | 100.0% | 98.3% | 98.9% | 97.9% | PASS |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.637 ms** | 99.9% | 99.9% | 99.8% | 99.6% | PASS |
-| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **3.150 ms** | 98.7% | 99.1% | 97.9% | 97.6% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.579 ms** | 99.9% | 99.9% | 99.8% | 99.6% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **3.041 ms** | 98.6% | 99.1% | 97.9% | 97.6% | PASS |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.828 ms** | 99.9% | 99.8% | 99.7% | 99.1% | PASS |
-| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **3.026 ms** | 99.9% | 99.5% | 99.7% | 98.4% | PASS |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.619 ms** | 99.9% | 99.8% | 99.7% | 99.1% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **3.024 ms** | 99.9% | 99.5% | 99.7% | 98.4% | PASS |
 
-*(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `5.570 ms`, `100.0% VT / 99.9% EE` Crit, `99.9% / 99.7%` Top-4.)*
+*(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `5.445 ms`, `100.0% VT / 99.9% EE` Crit, `99.9% / 99.7%` Top-4.)*
 
 ---
 
@@ -75,7 +75,7 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 | Baseline | Hardware / Suite | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | `grid-hash (exact)` (Metal) | Apple M5 / Suite v3 (13) | **17.186 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |
-| `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (13) | **15.592 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |
+| `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (13) | **15.302 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |
 | `Metal Hardware RT` (`baselines/metal_rt/`) | Apple M5 / Suite v2 (9) | **42.280 ms** | — | — | — | — | — | REF |
 | `BVTT Front Tracking` (`baselines/bvtt_front/`) | Apple M5 / Suite v2 (9) | **64.675 ms** | — | — | — | — | — | REF |
 | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`) | Tesla T4 / Suite v2 (9) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
