@@ -78,6 +78,8 @@ FcdCoreMeshView fcd_core_mesh_view(const FcdCoreMesh* mesh) {
     view.face_edges   = vecDataOrNull(m.faceEdges);
     view.edge_adj8    = vecDataOrNull(m.edgeAdj8);
     view.comp_ids     = vecDataOrNull(m.compIds);
+    view.vert_adj_full = vecDataOrNull(m.vertAdjFull);
+    view.vert_adj_full_count = static_cast<uint32_t>(m.vertAdjFull.size());
     return view;
 }
 

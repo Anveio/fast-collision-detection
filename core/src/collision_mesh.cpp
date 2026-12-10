@@ -719,6 +719,16 @@ CollisionMesh::CollisionMesh(
         }
     }
 
+    vertAdjFull = vertAdj8;
+    for (uint32_t v = 0; v < vCount; ++v) {
+        const size_t r1Start = ringStart[v], r1Size = ringStart[static_cast<size_t>(v) + 1] - r1Start;
+        if (r1Size <= 8) continue;
+        vertAdjFull[static_cast<size_t>(v) * 8 + 7] = 0x80000000u | static_cast<uint32_t>(vertAdjFull.size());
+        vertAdjFull.push_back(static_cast<uint32_t>(r1Size - 7));
+        vertAdjFull.insert(vertAdjFull.end(), ring.begin() + r1Start + 7, ring.begin() + r1Start + r1Size);
+    }
+    vertAdjFull.resize((vertAdjFull.size() + 3) / 4 * 4, UINT32_MAX);
+
     // 5) Face adjacency (edge-sharing faces + 1 2-hop face). CSR lists: the faces on each edge in
     // face order (a face twice if two of its sides are that edge), then per face the faces it shares
     // an edge with, by edge ID and then pair order, as pairwise appends would list them.

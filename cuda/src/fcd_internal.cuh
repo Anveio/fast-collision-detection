@@ -84,11 +84,26 @@ __device__ __forceinline__ void warpReserveSlots(
 }
 
 // ---------- Kernel launchers ----------
+// Is vertex in the vertAdjFull row (r0, r1)? With RingMore, an overflow marker in slot 7 is followed.
+template <bool RingMore>
+__device__ __forceinline__ bool fcdRingHas(uint32_t vertex, uint4 r0, uint4 r1, const uint4* __restrict__ table) {
+    if (vertex == r0.x || vertex == r0.y || vertex == r0.z || vertex == r0.w
+        || vertex == r1.x || vertex == r1.y || vertex == r1.z || vertex == r1.w) return true;
+    if (!RingMore || r1.w == INVALID_ID || (r1.w & 0x80000000u) == 0u) return false;
+    const uint32_t* t = reinterpret_cast<const uint32_t*>(table) + (r1.w & 0x7fffffffu);
+    const uint32_t n = __ldg(t);
+    for (uint32_t k = 1; k <= n; ++k) {
+        if (__ldg(t + k) == vertex) return true;
+    }
+    return false;
+}
+
 cudaError_t launchStKnn(
     const StCudaParams& params,
     bool cflCheck,
     bool forgetBuild,
     bool compactAdj,
+    bool ringMore,
     bool fastMode,
     const float* d_pos,
     float4* d_stPrevPos4,
@@ -137,6 +152,7 @@ cudaError_t launchBvh8(
     const uint4* d_edgeVertsOrdered,
     const uint4* d_edgeChildMaxIDs,
     const uint4* d_vertAdj8,
+    bool ringMore,
     Bvh8Node* d_faceNodes,
     Bvh8Node* d_edgeNodes,
     BvhBounds* d_faceScratchA,
@@ -194,6 +210,7 @@ cudaError_t launchGridHash(
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint4* d_vertAdj8,
+    bool ringMore,
     GridFaceRec* d_faceBoxes,
     GridEdgeRec* d_edgeBoxes,
     uint32_t* d_faceCounts,

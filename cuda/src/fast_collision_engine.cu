@@ -109,6 +109,7 @@ public:
     uint4*    d_vertAdj8 = nullptr;
     uint4*    d_vertAdj8Compact = nullptr;
     bool      canCompactVertAdj8 = false;
+    bool      ringMore = false;  // some vertex has more than 8 neighbors
     uint32_t* d_faceAdj4 = nullptr;
     uint32_t* d_faceEdges = nullptr;
     uint32_t* d_edgeAdj8 = nullptr;
@@ -237,19 +238,11 @@ public:
         d_edgeAdj8   = uploadDevice(mesh.edgeAdj8);
         d_vertFace2  = uploadDevice(mesh.vertFace2);
 
-        std::vector<uint4> vertAdj4(static_cast<size_t>(v) * 2);
-        for (uint32_t i = 0; i < v; ++i) {
-            const size_t base = static_cast<size_t>(i) * 8;
-            vertAdj4[static_cast<size_t>(i) * 2 + 0] = make_uint4(
-                mesh.vertAdj8[base + 0], mesh.vertAdj8[base + 1],
-                mesh.vertAdj8[base + 2], mesh.vertAdj8[base + 3]);
-            vertAdj4[static_cast<size_t>(i) * 2 + 1] = make_uint4(
-                mesh.vertAdj8[base + 4], mesh.vertAdj8[base + 5],
-                mesh.vertAdj8[base + 6], mesh.vertAdj8[base + 7]);
-        }
+        std::vector<uint4> vertAdj4(mesh.vertAdjFull.size() / 4);
+        std::memcpy(vertAdj4.data(), mesh.vertAdjFull.data(), vertAdj4.size() * sizeof(uint4));
         d_vertAdj8 = uploadDevice(vertAdj4);
-
-        canCompactVertAdj8 = true;
+        ringMore = mesh.vertAdjFull.size() > static_cast<size_t>(v) * 8u;
+        canCompactVertAdj8 = !ringMore;  // 16-bit deltas cannot hold the overflow offset
         std::vector<uint4> vertAdjCompact(std::max<size_t>(1, v), make_uint4(0x80008000u, 0x80008000u, 0x80008000u, 0x80008000u));
         auto packI16Pair = [](int16_t a, int16_t b) -> uint32_t {
             return static_cast<uint32_t>(static_cast<uint16_t>(a))
@@ -713,7 +706,7 @@ public:
             const cudaError_t err = launchBvh8(
                 bvh8FaceU, bvh8EdgeU, bvhTopK,
                 d_pos, prevPos4, curPos4, d_bvh8PredPos4, d_bvh8FastFlag, d_bvh8VertOrder,
-                d_bvh8FaceVerts, d_bvh8EdgeVerts, d_bvh8EdgeChildMaxIDs, d_vertAdj8,
+                d_bvh8FaceVerts, d_bvh8EdgeVerts, d_bvh8EdgeChildMaxIDs, d_vertAdj8, ringMore,
                 d_bvh8FaceNodes, d_bvh8EdgeNodes,
                 d_bvh8FaceScratchA, d_bvh8FaceScratchB,
                 d_bvh8EdgeScratchA, d_bvh8EdgeScratchB,
@@ -790,7 +783,7 @@ public:
 
             const cudaError_t err = launchGridHash(
                 gridU,
-                d_pos, d_faces, d_edges, d_vertAdj8,
+                d_pos, d_faces, d_edges, d_vertAdj8, ringMore,
                 d_gridFaceBoxes, d_gridEdgeBoxes,
                 d_gridFaceCount, d_gridEdgeCount,
                 d_gridFaceOffset, d_gridEdgeOffset,
@@ -845,7 +838,7 @@ public:
             ? static_cast<const void*>(d_vertAdj8Compact)
             : static_cast<const void*>(d_vertAdj8);
         const cudaError_t err = launchStKnn(
-            stU, cflCheck, forgetBuild, canCompactVertAdj8, stFastBudget,
+            stU, cflCheck, forgetBuild, canCompactVertAdj8, ringMore, stFastBudget,
             d_pos, d_stPrevPos4, d_stDoHashFlag,
             d_stLongState, d_stLongEdgeQueue,
             d_faces, d_edges,
