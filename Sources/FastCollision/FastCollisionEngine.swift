@@ -1201,7 +1201,8 @@ public final class FastCollisionEngine {
                                      threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
 
-            enc.setComputePipelineState(pipelines.psoStEe(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            enc.setComputePipelineState(pipelines.psoStEe(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo,
+                                                          wideScan: !config.fastBudget))
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(geo.edge, offset: 0, index: 1)
             enc.setBuffer(bufStEdgeAdj8, offset: 0, index: 3)

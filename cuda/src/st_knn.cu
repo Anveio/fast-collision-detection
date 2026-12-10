@@ -849,9 +849,70 @@ __device__ __forceinline__ bool evalEdgeCand(
     return false;
 }
 
-// ---------- Kernel 4: Adjacent 4-Lane Sub-Warp Cooperative EE Propagation (Short Edges Only) ----------
+// Wide scan (st_prop_ee only): a short edge's EE list with an open slot whose midpoint bucket holds more
+// than this many faces (the 8-slot reservoir sample dropped some) also scans the other 7 of the 8 cells
+// nearest the midpoint. Compiled out of the Tier-3 fastBudget preset (kWide = false).
+static constexpr uint32_t ST_WIDE_SCAN_MIN_FILL = 16u;
+
+// Wide scan for one edge `we`, run by the whole warp: lanes 0..27 cover the 7 cells of the 2x2x2
+// midpoint block other than this step's rotation cell (4 lanes per cell, slots s and s+4), seeded
+// with the edge's current list `t`. The merge runs only if some lane inserted a candidate.
+// On return every lane holds the merged list.
 template <bool kCompactAdj>
-__global__ void __launch_bounds__(128) st_prop_ee_kernel(
+__device__ __forceinline__ void wideCellScan(
+    uint32_t we, const StCudaParams& u, const StEdgeGeo* __restrict__ edgeGeo,
+    const void* __restrict__ vertAdj8Raw, const uint32_t* __restrict__ faceHashCount,
+    const uint32_t* __restrict__ faceHashSlots, const uint32_t* __restrict__ faceEdges,
+    uint32_t lane, StTop4& t
+) {
+    bool dirty = false;
+    if (lane < 28u) {
+        const float4 g0 = __ldg(&edgeGeo[we].p0);
+        const float4 g1 = __ldg(&edgeGeo[we].p1);
+        const uint32_t u0 = __float_as_uint(g0.w);
+        const uint32_t u1 = __float_as_uint(g1.w);
+        const float3 p0 = make_float3(g0.x, g0.y, g0.z);
+        const float3 p1 = make_float3(g1.x, g1.y, g1.z);
+        const float3 d1 = f3_sub(p1, p0);
+        const float aLenSq = f3_dot(d1, d1);
+        const float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+        const float3 loP = f3_min(p0, p1);
+        const float3 hiP = f3_max(p0, p1);
+        RingCache<kCompactAdj> adjU0, adjU1;
+        adjU0.load(vertAdj8Raw, u0);
+        adjU1.load(vertAdj8Raw, u1);
+        const uint32_t rot = ((u.detectCount * 2654435761u) >> 29) ^ (we & 7u);
+        const uint32_t cc = rot ^ (1u + (lane >> 2u));
+        float3 cellPos = f3_mul(f3_fma(d1, 0.5f, p0), u.invHashCell);
+        cellPos.x += static_cast<float>(cc & 1u) - 0.5f;
+        cellPos.y += static_cast<float>((cc >> 1) & 1u) - 0.5f;
+        cellPos.z += static_cast<float>(cc >> 2) - 0.5f;
+        const uint32_t h = hashCell3(
+            static_cast<int32_t>(floorf(cellPos.x)),
+            static_cast<int32_t>(floorf(cellPos.y)),
+            static_cast<int32_t>(floorf(cellPos.z)), u.hashMask);
+        uint32_t cnt = __ldg(faceHashCount + h);
+        if (cnt > HASH_SLOTS_VT) cnt = HASH_SLOTS_VT;
+        for (uint32_t s = lane & 3u; s < cnt; s += 4u) {
+            const uint32_t feBase = __ldg(faceHashSlots + h * 8u + s) * 3u;
+            #pragma unroll
+            for (uint32_t k = 0u; k < 3u; ++k) {
+                dirty |= evalEdgeCand<kCompactAdj>(we, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw,
+                                                   __ldg(faceEdges + feBase + k), edgeGeo, t);
+            }
+        }
+    }
+    if (__any_sync(0xFFFFFFFFu, dirty)) {
+        mergeWarpEeTop4(t, u.queryRadius * u.queryRadius);
+    }
+}
+
+// ---------- Kernel 4: Adjacent 4-Lane Sub-Warp Cooperative EE Propagation (Short Edges Only) ----------
+// kWide: crowded-bucket wide scan (4b). The fastBudget preset launches kWide = false, which compiles it out.
+// kWide = true asks for 7 resident blocks (28 warps/SM, the same as without the scan); 0 sets no minimum,
+// so the kWide = false kernel compiles exactly as before.
+template <bool kCompactAdj, bool kWide>
+__global__ void __launch_bounds__(128, kWide ? 7 : 0) st_prop_ee_kernel(
     StCudaParams u,
     const StEdgeGeo* __restrict__ edgeGeo,
     const uint32_t* __restrict__ edgeAdj8,
@@ -1050,10 +1111,17 @@ __global__ void __launch_bounds__(128) st_prop_ee_kernel(
 
     // 3b) Short-edge spatial probe with open-slot 2x2x2 midpoint cell rotation
     dirty = false;
+    bool wideEdge = false;
     if (active && effDoHash != 0u) {
         const bool openSlot = (top.d3 == trackR2);
         if (openSlot || sentReverse) {
             float3 cellPos = f3_mul(f3_fma(d1, 0.5f, p0), u.invHashCell);
+            if constexpr (kWide) {
+                wideEdge = openSlot && __ldg(faceHashCount + hashCell3(
+                    static_cast<int32_t>(floorf(cellPos.x)),
+                    static_cast<int32_t>(floorf(cellPos.y)),
+                    static_cast<int32_t>(floorf(cellPos.z)), u.hashMask)) > ST_WIDE_SCAN_MIN_FILL;
+            }
             if (openSlot) {
                 const uint32_t rot = ((u.detectCount * 2654435761u) >> 29) ^ (e & 7u);
                 cellPos.x += static_cast<float>(rot & 1u) - 0.5f;
@@ -1138,6 +1206,24 @@ __global__ void __launch_bounds__(128) st_prop_ee_kernel(
         }
         if (__any_sync(0xFFFFFFFFu, dirty)) {
             mergeQuadEeTop4(top, trackR2);
+        }
+    }
+
+    // 4b) Deferred wide scans: one cooperative warp pass per flagged quad, so the hot path above
+    // keeps its register footprint and quads without a wide scan pay only the ballot.
+    if constexpr (kWide) {
+        uint32_t wideMask = __ballot_sync(0xFFFFFFFFu, wideEdge && sub == 0u);
+        while (wideMask != 0u) {
+            const int src = __ffs(wideMask) - 1;
+            wideMask &= wideMask - 1u;
+            StTop4 t;
+            t.id0 = __shfl_sync(0xFFFFFFFFu, top.id0, src); t.d0 = __shfl_sync(0xFFFFFFFFu, top.d0, src);
+            t.id1 = __shfl_sync(0xFFFFFFFFu, top.id1, src); t.d1 = __shfl_sync(0xFFFFFFFFu, top.d1, src);
+            t.id2 = __shfl_sync(0xFFFFFFFFu, top.id2, src); t.d2 = __shfl_sync(0xFFFFFFFFu, top.d2, src);
+            t.id3 = __shfl_sync(0xFFFFFFFFu, top.id3, src); t.d3 = __shfl_sync(0xFFFFFFFFu, top.d3, src);
+            wideCellScan<kCompactAdj>(__shfl_sync(0xFFFFFFFFu, e, src), u, edgeGeo, vertAdj8Raw,
+                                      faceHashCount, faceHashSlots, faceEdges, lane, t);
+            if (quadShift == static_cast<uint32_t>(src)) top = t;
         }
     }
 
@@ -1515,7 +1601,9 @@ static void dispatchStProp(
             d_stLongState, d_stLongEdgeQueue
         );
 
-        st_prop_ee_kernel<kCompactAdj><<<eeBlocks, 128, 0, stream>>>(
+        const bool wideScan = (params.doHash & FCD_ST_FLAG_FAST_BUDGET) == 0u;
+        auto* eeKernel = wideScan ? st_prop_ee_kernel<kCompactAdj, true> : st_prop_ee_kernel<kCompactAdj, false>;
+        eeKernel<<<eeBlocks, 128, 0, stream>>>(
             params, d_stEdgeGeo, d_edgeAdj8,
             d_vtCandOut, d_faceEdges,
             d_eeCandIn, d_eeCandOut,

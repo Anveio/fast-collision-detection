@@ -57,7 +57,8 @@ final class CollisionPipelines {
     let psoStClear: MTLComputePipelineState
     let psoStClearRemap: MTLComputePipelineState
     let psoStPackInsert: MTLComputePipelineState
-    // Indexed by (alwaysHash ? 4 : 0) | (remap ? 2 : 0) | (compactTopo ? 1 : 0).
+    // Indexed by (alwaysHash ? 4 : 0) | (remap ? 2 : 0) | (compactTopo ? 1 : 0);
+    // psoStEeTable adds (wideScan ? 8 : 0).
     private let psoStVtTable: [MTLComputePipelineState]
     private let psoStEeTable: [MTLComputePipelineState]
     private let psoStEeLongTable: [MTLComputePipelineState]
@@ -66,8 +67,8 @@ final class CollisionPipelines {
         psoStVtTable[(doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
     }
 
-    func psoStEe(doHash: Bool, remap: Bool, compact: Bool) -> MTLComputePipelineState {
-        psoStEeTable[(doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
+    func psoStEe(doHash: Bool, remap: Bool, compact: Bool, wideScan: Bool) -> MTLComputePipelineState {
+        psoStEeTable[(wideScan ? 8 : 0) | (doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
     }
 
     func psoStEeLong(doHash: Bool, remap: Bool, compact: Bool) -> MTLComputePipelineState {
@@ -120,14 +121,17 @@ final class CollisionPipelines {
         let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
         let gridLib = try device.makeLibrary(source: gridSrc, options: opts)
 
-        func makeStPso(_ name: String, alwaysHash: Bool, remap: Bool, compactTopo: Bool) throws -> MTLComputePipelineState {
+        func makeStPso(_ name: String, alwaysHash: Bool, remap: Bool, compactTopo: Bool,
+                       wideScan: Bool = false) throws -> MTLComputePipelineState {
             let fcv = MTLFunctionConstantValues()
             var h = alwaysHash
             var r = remap
             var c = compactTopo
+            var w = wideScan
             fcv.setConstantValue(&h, type: .bool, index: 0)
             fcv.setConstantValue(&r, type: .bool, index: 1)
             fcv.setConstantValue(&c, type: .bool, index: 2)
+            fcv.setConstantValue(&w, type: .bool, index: 5)
             let fn = try stLib.makeFunction(name: name, constantValues: fcv)
             return try device.makeComputePipelineState(function: fn)
         }
@@ -142,7 +146,7 @@ final class CollisionPipelines {
         var eePsos: [MTLComputePipelineState] = []
         var eeLongPsos: [MTLComputePipelineState] = []
         vtPsos.reserveCapacity(8)
-        eePsos.reserveCapacity(8)
+        eePsos.reserveCapacity(16)
         eeLongPsos.reserveCapacity(8)
         for idx in 0..<8 {
             let alwaysHash  = (idx & 4) != 0
@@ -151,6 +155,10 @@ final class CollisionPipelines {
             vtPsos.append(try makeStPso("st_prop_vt", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
             eePsos.append(try makeStPso("st_prop_ee", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
             eeLongPsos.append(try makeStPso("st_prop_ee_long", alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo))
+        }
+        for idx in 0..<8 {   // wide-scan variants of st_prop_ee, table entries 8..15
+            eePsos.append(try makeStPso("st_prop_ee", alwaysHash: (idx & 4) != 0, remap: (idx & 2) != 0,
+                                        compactTopo: (idx & 1) != 0, wideScan: true))
         }
         psoStVtTable = vtPsos
         psoStEeTable = eePsos
