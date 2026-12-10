@@ -523,7 +523,7 @@ template <int TOP_K>
 __device__ __forceinline__ void bvh8ClearWarmSlots(uint32_t& mask, uint32_t pBase, const uint32_t* topSlot) {
 #pragma unroll
     for (int k = 0; k < TOP_K; ++k) {
-        const uint32_t diff = topSlot[k] - pBase;
+        const uint32_t diff = (topSlot[k] & ~FCD_BVH8_LOCAL_BIT) - pBase;
         mask &= ~((diff < 8u) ? (1u << diff) : 0u);
     }
 }
@@ -633,12 +633,12 @@ __global__ void bvh8_query_both_kernel(
         if (active && prevVt) {
             const size_t vtStride = static_cast<size_t>(faceU.vertexCount);
             for (int i = 0; i < TOP_K; ++i) {
-                const uint32_t sl = prevVt[static_cast<size_t>(i) * vtStride + tid];
-                if (sl == INVALID_ID) break;
+                const uint32_t cached = prevVt[static_cast<size_t>(i) * vtStride + tid];
+                if (cached == INVALID_ID) break;
                 ++prevCnt;
+                const uint32_t sl = cached & ~FCD_BVH8_LOCAL_BIT;
                 const uint4 fv = __ldg(faceVertsOrdered + sl);
                 const uint32_t a = fv.x, b = fv.y, cc = fv.z;
-                if (v == a || v == b || v == cc) continue;
                 const float4 pa4 = __ldg(pos4 + a);
                 const float4 pb4 = __ldg(pos4 + b);
                 const float4 pc4 = __ldg(pos4 + cc);
@@ -646,12 +646,9 @@ __global__ void bvh8_query_both_kernel(
                     make_float3(pa4.x, pa4.y, pa4.z), make_float3(pb4.x, pb4.y, pb4.z),
                     make_float3(pc4.x, pc4.y, pc4.z), p, r2);
                 if (d2 < r2) {
-                    if (d2 >= LOCAL_CREASE_R2
-                        && (fcdRingHas<RingMore>(a, adj0, adj1, vertAdj8)
-                         || fcdRingHas<RingMore>(b, adj0, adj1, vertAdj8)
-                         || fcdRingHas<RingMore>(cc, adj0, adj1, vertAdj8))) continue;
+                    if ((cached & FCD_BVH8_LOCAL_BIT) && d2 >= LOCAL_CREASE_R2) continue;
                     topId[topCnt] = fv.w;
-                    topSlot[topCnt] = sl;
+                    topSlot[topCnt] = cached;
                     topD2[topCnt] = d2;
                     ++topCnt;
                 }
@@ -719,23 +716,11 @@ __global__ void bvh8_query_both_kernel(
                         if (isAdj && d2 >= LOCAL_CREASE_R2) continue;
                         if (d2 < r2) {
                             topChanged = true;
-                            if (topCnt < static_cast<uint32_t>(TOP_K)) {
-                                topId[topCnt] = fv.w;
-                                topSlot[topCnt] = pBase + c;
-                                topD2[topCnt] = d2;
-                                ++topCnt;
-                                if (topCnt == static_cast<uint32_t>(TOP_K)) {
-                                    worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
-                                    if constexpr (boxTest) {
-                                        bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
-                                    } else {
-                                        r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
-                                    }
-                                }
-                            } else {
-                                topId[worstIdx] = fv.w;
-                                topSlot[worstIdx] = pBase + c;
-                                topD2[worstIdx] = d2;
+                            const uint32_t dst = topCnt < static_cast<uint32_t>(TOP_K) ? topCnt++ : worstIdx;
+                            topId[dst] = fv.w;
+                            topSlot[dst] = (pBase + c) | (isAdj ? FCD_BVH8_LOCAL_BIT : 0u);
+                            topD2[dst] = d2;
+                            if (topCnt == static_cast<uint32_t>(TOP_K)) {
                                 worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
                                 if constexpr (boxTest) {
                                     bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
@@ -866,23 +851,20 @@ __global__ void bvh8_query_both_kernel(
         if (active && prevEe) {
             const size_t eeStride = static_cast<size_t>(edgeU.primCount);
             for (int i = 0; i < TOP_K; ++i) {
-                const uint32_t sl = prevEe[static_cast<size_t>(i) * eeStride + qIdx];
-                if (sl == INVALID_ID) break;
+                const uint32_t cached = prevEe[static_cast<size_t>(i) * eeStride + qIdx];
+                if (cached == INVALID_ID) break;
                 ++prevCnt;
+                const uint32_t sl = cached & ~FCD_BVH8_LOCAL_BIT;
                 const uint4 ov = __ldg(edgeVertsOrdered + sl);
-                if (ov.z <= origE) continue;
                 const uint32_t v0 = ov.x, v1 = ov.y;
-                if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                 const float4 q04 = __ldg(pos4 + v0);
                 const float4 q14 = __ldg(pos4 + v1);
                 const float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA,
                     make_float3(q04.x, q04.y, q04.z), make_float3(q14.x, q14.y, q14.z));
                 if (d2 < r2) {
-                    if (d2 >= LOCAL_CREASE_R2
-                        && (fcdRingHas<RingMore>(v0, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v0, u1a0, u1a1, vertAdj8)
-                         || fcdRingHas<RingMore>(v1, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v1, u1a0, u1a1, vertAdj8))) continue;
+                    if ((cached & FCD_BVH8_LOCAL_BIT) && d2 >= LOCAL_CREASE_R2) continue;
                     topId[topCnt] = ov.z;
-                    topSlot[topCnt] = sl;
+                    topSlot[topCnt] = cached;
                     topD2[topCnt] = d2;
                     ++topCnt;
                 }
@@ -995,20 +977,16 @@ __global__ void bvh8_query_both_kernel(
                             make_float3(q14.x, q14.y, q14.z)
                         );
                         if (d2 < r2) {
-                            if (d2 >= LOCAL_CREASE_R2
-                                && (fcdRingHas<RingMore>(v0, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v0, u1a0, u1a1, vertAdj8)
-                                 || fcdRingHas<RingMore>(v1, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v1, u1a0, u1a1, vertAdj8))) continue;
+                            const bool isAdj = fcdRingHas<RingMore>(v0, u0a0, u0a1, vertAdj8)
+                                            || fcdRingHas<RingMore>(v0, u1a0, u1a1, vertAdj8)
+                                            || fcdRingHas<RingMore>(v1, u0a0, u0a1, vertAdj8)
+                                            || fcdRingHas<RingMore>(v1, u1a0, u1a1, vertAdj8);
+                            if (isAdj && d2 >= LOCAL_CREASE_R2) continue;
                             topChanged = true;
-                            if (topCnt < static_cast<uint32_t>(TOP_K)) {
-                                topId[topCnt] = ov.z;
-                                topSlot[topCnt] = pBase + c;
-                                topD2[topCnt] = d2;
-                                ++topCnt;
-                            } else {
-                                topId[worstIdx] = ov.z;
-                                topSlot[worstIdx] = pBase + c;
-                                topD2[worstIdx] = d2;
-                            }
+                            const uint32_t dst = topCnt < static_cast<uint32_t>(TOP_K) ? topCnt++ : worstIdx;
+                            topId[dst] = ov.z;
+                            topSlot[dst] = (pBase + c) | (isAdj ? FCD_BVH8_LOCAL_BIT : 0u);
+                            topD2[dst] = d2;
                             if (topCnt == static_cast<uint32_t>(TOP_K)) {
                                 worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
                                 if constexpr (boxTest) {
