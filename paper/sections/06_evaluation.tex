@@ -1,0 +1,59 @@
+\section{Evaluation}
+\label{sec:eval}
+
+All official numbers are maintainer-verified apples-to-apples against our frozen exact CPU spatial-hash oracle across \textbf{13 dynamic trajectories (Suite~v3)}---10 regular-grid stress scenes (8K--32K shear, impact, fold, crossing, twist, fast flick, coarse X-crossing, and \emph{8K Approaching Impact} enforcing the $\le 0.5r$ no-tunneling CFL bound) plus 3 unstructured, irregular-valence, ID-shuffled scenes (\emph{10K Unstructured Fold}, \emph{12K Irregular Sleeve}, \emph{Coarse-on-Fine Contact})---with \code{Invalid == 0} on every scene and backend.
+
+\subsection{Suite v3 Pareto Frontier (Metal, CUDA \& Warp)}
+
+Table~\ref{tab:pareto} summarizes our 3-method $\times$ 3-tier Pareto frontier on Apple~M5 (Metal, \code{score.sh}) and NVIDIA~Tesla~T4 (CUDA, \code{score\_cuda.sh --device-only}).
+On the exact same Tesla~T4, pure stock Warp \STNCHash{} (\code{warp-fast}) achieves Tier~2 in \textbf{7.128\,ms} ($99.9\%$ VT / $99.6\%$ EE crit) and Warp \STNCMeshlet{} (\code{s=6}) achieves Tier~3 in \textbf{5.163\,ms} ($99.4\%$ / $98.9\%$ crit).
+Our Aaltonen-style flattened exact \code{grid-hash} reference runs in \textbf{17.186\,ms} (M5) and \textbf{15.592\,ms} (T4) at $100.0\% / 100.0\%$ recall.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Suite~v3 (13 scenes) Pareto Frontier on Apple~M5 (Metal) and NVIDIA~Tesla~T4 (CUDA, \code{--device-only}).} All rows pass with \code{Invalid == 0}.}
+  \label{tab:pareto}
+  \small
+  \begin{tabular}{@{}lllrrrrr@{}}
+    \toprule
+    \textbf{Method (Code Backend)} & \textbf{Tier} & \textbf{Config} & \textbf{M5 ms} & \textbf{T4 ms} & \textbf{Avg VT Crit} & \textbf{Avg EE Crit} & \textbf{Avg VT / EE Top-4} \\
+    \midrule
+    BVH8 (\code{bvh8}) & Tier 1 Exact & \code{exact, s=1} & \textbf{5.547} & \textbf{6.599} & 100.0\% & 100.0\% & 100.0\% / 100.0\% \\
+    BVH8 (\code{bvh8}) & Tier 3 Fast & \code{amort, s=2} & \textbf{4.444} & \textbf{4.722} & 100.0\% & 98.3\% & 98.9\% / 97.9\% \\
+    \STNCHash{} (\code{st-knn}) & Tier 2 $\ge 99.5\%$ & \code{hash s=2} & \textbf{4.154} & \textbf{4.637} & 99.9\% & \textbf{99.9\%} & \textbf{99.7--99.8\% / 99.6\%} \\
+    \STNCHash{} (\code{st-knn}) & Tier 3 Fast & \code{fast, s=6} & \textbf{3.105} & \textbf{3.150} & 98.5--98.7\% & 99.1\% & 97.7--97.9\% / 97.5--97.6\% \\
+    \STNCMeshlet{} (\code{meshlet-knn}) & Tier 2 $\ge 99.5\%$ & \code{s=6, high} & \textbf{3.564} & \textbf{3.828} & 99.9\% & 99.6--99.8\% & 99.7\% / 99.0--99.1\% \\
+    \STNCMeshlet{} (\code{meshlet-knn}) & Tier 3 Fast & \code{s=6} & \textbf{3.250} & \textbf{3.026} & 99.9\% & 99.5\% & 99.7\% / 98.4\% \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Wing-Lemma Ablation}
+
+Table~\ref{tab:wing_ablation} validates Corollary~1 on an RTX~5080 (12-scene Suite~v3): expanding wings $K-1 = 3$ times cuts young EE misses by \textbf{74\%} ($31{,}801 \to 8{,}335$) and saturates at $K-1$, with a 4th expansion adding $<0.01\%$ critical recall.
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Wing-Lemma ablation (\STNCHash{} \code{s=2}, RTX~5080).}}
+  \label{tab:wing_ablation}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{EE Step-4 Operator} & \textbf{Exp.} & \textbf{ms} & \textbf{EE Crit} & \textbf{EE Top-4} \\
+    \midrule
+    Legacy 4 rotating \code{edgeAdj8} probes & --- & 0.827 & 99.72\% & 99.02\% \\
+    Wing frontier (1 expansion) & 1 & 0.829 & 99.64\% & 98.79\% \\
+    Wing frontier (2 expansions) & 2 & 0.847 & 99.78\% & 99.12\% \\
+    \textbf{Wing frontier ($K-1=3$, ours)} & \textbf{3} & \textbf{0.866} & \textbf{99.90\%} & \textbf{99.51\%} \\
+    Wing frontier ($K=4$, saturated) & 4 & 0.887 & 99.90\% & 99.53\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Unified Ablations, Closed-Loop Simulation \& Scaling}
+% TODO (Coalition, Paper RFC #114):
+% - Full operator ablation table on M5 & T4 (13 scenes)
+% - Closed-loop cloth/XPBD/NeDO/IPC simulation validation (STNC vs. Exact BVH8)
+% - Mesh-scale sweep (4K -> 500K vertices) & K-scaling integration (#107)
+% - Apples-to-apples Suite v3 (13-scene) external baselines (Metal RT, BVTT, GIPC, Newton/Warp)
+\emph{In progress (see Paper RFC~\#114): unified operator ablations on Suite~v3 (13 scenes), closed-loop simulation validation comparing \STNC{} against exact BVH8, mesh-scale and $K$-scaling sweeps (integrating \code{bench/topk}, \#107), and Suite~v3 re-scoring of external baselines.}

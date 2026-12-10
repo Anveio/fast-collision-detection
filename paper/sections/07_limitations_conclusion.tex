@@ -1,0 +1,15 @@
+\section{Limitations \& Conclusion}
+\label{sec:conclusion}
+
+\paragraph{Limitations \& Failure Boundary.}
+Equation~\eqref{eq:littles} and Lemma~\ref{lem:wing} isolate the structural failure modes of \STNC{}:
+(i)~topological poles with $\Delta \gg 8$ or sliver edges with $\rho > 4$ (statically detectable at setup);
+(ii)~new-sheet births when all $K$ endpoint VT slots are saturated by structural same-surface faces;
+(iii)~topology-changing meshes (tearing/fracture) requiring rest-adjacency updates or topology-free fallback;
+(iv)~dense 3D granular piles where $>K$ contacts are simultaneously active (requiring larger $K$, analyzed in \code{bench/topk}); and
+(v)~discrete proximity vs.\ exact continuous collision detection (CCD), where replacing discrete distance $d_t$ with swept-interval distance is a natural direction for future work.
+% TODO (Coalition, Paper RFC #115): Expand with non-cloth dynamic proximity generalization (SPH particles / point clouds / volumetric meshes).
+
+\paragraph{Conclusion.}
+\emph{Spatio-Temporal Neighbor Caching} (\STNC{}) reframes dynamic proximity detection from a stateless per-substep spatial rebuild into a fixed-budget temporal cache refreshed by graph propagation, reverse feedback, and CFL-gated spatial discovery.
+Across 13 dynamic scenes and four GPU backends, \STNCHash{} and \STNCMeshlet{} achieve up to $99.9\%$ critical recall at $1.5\times$--$2.2\times$ the speed of our optimized exact FP16 BVH8, with zero invalid pairs.

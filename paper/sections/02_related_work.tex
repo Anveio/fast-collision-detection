@@ -1,0 +1,16 @@
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{GPU Deformable \& Cloth Self-Collision.}
+Broad-phase self-collision on GPUs typically relies on parallel LBVH/BVH refitting and traversal~\cite{huang2024gipc,li2020ipc,macklin2022warp}, compressed wide BVHs with staged traversal~\cite{ylitie2017cwbvh,aila2009understanding}, or incremental BVTT front tracking~\cite{tang2018icloth}.
+Connectivity-based culling~\cite{tang2009iccd} and representative-triangle ownership~\cite{curtis2008representative} eliminate redundant adjacent tests; narrow-phase vertex--triangle (VT) and edge--edge (EE) distances follow Voronoi and clamped-segment formulations~\cite{ericson2004rtcd,lumelsky1985segments}.
+\STNC{} complements these approaches by caching only a fixed-$K$ active proximity neighborhood per primitive and amortizing spatial discovery over substeps.
+
+\paragraph{Meshlet \& Cluster-Based GPU Hierarchies.}
+Compact GPU triangle clusters and two-level cluster bounding hierarchies have proven highly effective for real-time ray tracing and geometry culling~\cite{benthin2023micropoly,barczak2024dgf}.
+Our \STNCMeshlet{} instantiation adapts this two-level FP16 cluster layout (\code{SuperBox32}/\code{MeshletBox32}) as an amortized discovery structure for dynamic proximity caches.
+
+\paragraph{Graph-Based Approximate Nearest Neighbors.}
+NN-Descent~\cite{dong2011nndescent} constructs $k$-NN graphs via local neighbor-of-neighbor propagation, and CAGRA~\cite{ootomo2024cagra} accelerates graph-based Top-$K$ search and reverse-edge construction on GPUs.
+Unlike static high-dimensional ANN indices, \STNC{} operates as a dynamic, zero-rebuild GPU spatial acceleration structure over deforming 3D geometry, exploiting mesh topology (Wing Lemma) and temporal coherence across substeps.
+% TODO (Coalition, #96): Expand with ReSTIR / reservoir resampling and spatial-hashing literature.
