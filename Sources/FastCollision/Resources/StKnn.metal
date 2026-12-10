@@ -141,11 +141,13 @@ kernel void st_clear_hash(
     }
 }
 
-// Faces spanning more cells than this on one axis are filed in every cell their bounds touch,
-// up to WIDE_FACE_MAX_CELLS cells (beyond that, centroid only). Extra entries only take
-// free slots so they never displace a face filed under its own centroid.
+// Faces spanning more cells than this on one axis are also filed in the cells their surface
+// passes through: one column of cells per cell of the projection onto the plane's dominant axis,
+// so a tilted face costs its area, not its bounding volume. Up to WIDE_FACE_MAX_COLUMNS columns
+// (beyond that, centroid only). Extra entries only take free slots so they never displace a
+// face filed under its own centroid.
 constant int WIDE_FACE_SPAN = 2;
-constant uint WIDE_FACE_MAX_CELLS = 4096u;
+constant uint WIDE_FACE_MAX_COLUMNS = 65536u;
 
 inline void fileFaceInBucket(uint f, uint h, uint detectCount,
                              device atomic_uint* faceHashCount, device uint* faceHashSlots, bool extra = false) {
@@ -231,11 +233,13 @@ kernel void st_pack_insert_hash(
             lo = int3(floor(min(a, min(b, c)) * u.invHashCell));
             int3 hi = int3(floor(max(a, max(b, c)) * u.invHashCell));
             span = hi - lo + 1;
-            wide = max(span.x, max(span.y, span.z)) > WIDE_FACE_SPAN
-                && uint(span.x) * uint(span.y) * uint(span.z) <= WIDE_FACE_MAX_CELLS;
-            if (!wide) {
-                fileFaceInBucket(f, hashCell3(cell, u.hashMask), u.detectCount, faceHashCount, faceHashSlots, false);
+            if (max(span.x, max(span.y, span.z)) > WIDE_FACE_SPAN) {
+                float3 nrm = abs(cross(b - a, c - a));
+                uint ax = (nrm.x >= nrm.y && nrm.x >= nrm.z) ? 0u : ((nrm.y >= nrm.z) ? 1u : 2u);
+                uint columns = uint(span[(ax + 1u) % 3u]) * uint(span[(ax + 2u) % 3u]);
+                wide = nrm[ax] > 0.0f && columns <= WIDE_FACE_MAX_COLUMNS;
             }
+            fileFaceInBucket(f, hashCell3(cell, u.hashMask), u.detectCount, faceHashCount, faceHashSlots, false);
         }
     }
 
@@ -245,26 +249,46 @@ kernel void st_pack_insert_hash(
             uint src = ctz(wideMask);
             wideMask &= (wideMask - 1u);
             uint wf = simd_shuffle(f, ushort(src));
-            int lx = simd_shuffle(lo.x, ushort(src));
-            int ly = simd_shuffle(lo.y, ushort(src));
-            int lz = simd_shuffle(lo.z, ushort(src));
-            int sx = simd_shuffle(span.x, ushort(src));
-            int sy = simd_shuffle(span.y, ushort(src));
-            int sz = simd_shuffle(span.z, ushort(src));
-            int cx = simd_shuffle(cell.x, ushort(src));
-            int cy = simd_shuffle(cell.y, ushort(src));
-            int cz = simd_shuffle(cell.z, ushort(src));
-            uint sxy = uint(sx) * uint(sy);
-            uint total = sxy * uint(sz);
+            int3 wlo = int3(simd_shuffle(lo.x, ushort(src)), simd_shuffle(lo.y, ushort(src)), simd_shuffle(lo.z, ushort(src)));
+            int3 wsp = int3(simd_shuffle(span.x, ushort(src)), simd_shuffle(span.y, ushort(src)), simd_shuffle(span.z, ushort(src)));
+            int3 wcell = int3(simd_shuffle(cell.x, ushort(src)), simd_shuffle(cell.y, ushort(src)), simd_shuffle(cell.z, ushort(src)));
+            // Work in cell units.
+            float3 ta = readV3(pos, faces[wf * 3u]) * u.invHashCell;
+            float3 tb = readV3(pos, faces[wf * 3u + 1u]) * u.invHashCell;
+            float3 tc = readV3(pos, faces[wf * 3u + 2u]) * u.invHashCell;
+            float3 n = cross(tb - ta, tc - ta);
+            float3 an = abs(n);
+            uint k = (an.x >= an.y && an.x >= an.z) ? 0u : ((an.y >= an.z) ? 1u : 2u);
+            uint i = (k + 1u) % 3u, j = (k + 2u) % 3u;
+            float invNk = 1.0f / n[k];
+            float halfK = 0.5f * (an[i] + an[j]) * abs(invNk);
+            float2 q0 = float2(ta[i], ta[j]), q1 = float2(tb[i], tb[j]), q2 = float2(tc[i], tc[j]);
+            float orient = ((q1.x - q0.x) * (q2.y - q0.y) - (q1.y - q0.y) * (q2.x - q0.x)) >= 0.0f ? 1.0f : -1.0f;
+            uint si = uint(wsp[i]);
+            uint total = si * uint(wsp[j]);
             for (uint idx = lane; idx < total; idx += 32u) {
-                uint iz = idx / sxy;
-                uint rem = idx - iz * sxy;
-                uint iy = rem / uint(sx);
-                uint ix = rem - iy * uint(sx);
-                int x = lx + int(ix), y = ly + int(iy), z = lz + int(iz);
-                bool home = (x == cx && y == cy && z == cz);
-                fileFaceInBucket(wf, hashCell3(int3(x, y, z), u.hashMask), u.detectCount,
-                                 faceHashCount, faceHashSlots, !home);
+                uint cj = idx / si;
+                uint ci = idx - cj * si;
+                float2 pc = float2(float(wlo[i] + int(ci)) + 0.5f, float(wlo[j] + int(cj)) + 0.5f);
+                // Conservative 2D overlap of the column with the projected triangle.
+                bool inside = true;
+                float2 ea = q0, eb = q1;
+                for (uint t = 0u; t < 3u; t++) {
+                    float2 d = eb - ea;
+                    float ev = orient * (d.x * (pc.y - ea.y) - d.y * (pc.x - ea.x));
+                    if (ev < -0.5f * (abs(d.x) + abs(d.y))) inside = false;
+                    ea = eb; eb = (t == 0u) ? q2 : q0;
+                }
+                if (!inside) continue;
+                float kc = ta[k] - (n[i] * (pc.x - ta[i]) + n[j] * (pc.y - ta[j])) * invNk;
+                int k0 = max(int(floor(kc - halfK)), wlo[k]);
+                int k1 = min(int(floor(kc + halfK)), wlo[k] + wsp[k] - 1);
+                for (int kk = k0; kk <= k1; kk++) {
+                    int3 cc;
+                    cc[i] = wlo[i] + int(ci); cc[j] = wlo[j] + int(cj); cc[k] = kk;
+                    if (all(cc == wcell)) continue;   // home cell already filed above
+                    fileFaceInBucket(wf, hashCell3(cc, u.hashMask), u.detectCount, faceHashCount, faceHashSlots, true);
+                }
             }
         }
     }

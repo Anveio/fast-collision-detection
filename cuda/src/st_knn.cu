@@ -111,11 +111,13 @@ __global__ void st_clear_hash_kernel(
     }
 }
 
-// Faces spanning more cells than this on one axis are filed in every cell their bounds touch,
-// up to WIDE_FACE_MAX_CELLS cells (beyond that, centroid only). Extra entries only take
-// free slots so they never displace a face filed under its own centroid.
+// Faces spanning more cells than this on one axis are also filed in the cells their surface
+// passes through: one column of cells per cell of the projection onto the plane's dominant axis,
+// so a tilted face costs its area, not its bounding volume. Up to WIDE_FACE_MAX_COLUMNS columns
+// (beyond that, centroid only). Extra entries only take free slots so they never displace a
+// face filed under its own centroid.
 constexpr int32_t WIDE_FACE_SPAN = 2;
-constexpr uint32_t WIDE_FACE_MAX_CELLS = 4096u;
+constexpr uint32_t WIDE_FACE_MAX_COLUMNS = 65536u;
 
 __device__ __forceinline__ void fileFaceInBucket(
     uint32_t f, uint32_t h, uint32_t detectCount,
@@ -220,12 +222,16 @@ __global__ void st_pack_insert_hash_kernel(
             sx = hx - lx + 1;
             sy = hy - ly + 1;
             sz = hz - lz + 1;
-            wide = max(sx, max(sy, sz)) > WIDE_FACE_SPAN
-                && static_cast<uint32_t>(sx) * static_cast<uint32_t>(sy) * static_cast<uint32_t>(sz) <= WIDE_FACE_MAX_CELLS;
-            if (!wide) {
-                fileFaceInBucket(f, hashCell3(ix, iy, iz, u.hashMask), u.detectCount,
-                                 faceHashCount, faceHashSlots, false);
+            if (max(sx, max(sy, sz)) > WIDE_FACE_SPAN) {
+                const float3 nrm = f3_cross(f3_sub(b, a), f3_sub(c, a));
+                const float an[3] = { fabsf(nrm.x), fabsf(nrm.y), fabsf(nrm.z) };
+                const uint32_t ax = (an[0] >= an[1] && an[0] >= an[2]) ? 0u : ((an[1] >= an[2]) ? 1u : 2u);
+                const int32_t sp[3] = { sx, sy, sz };
+                const uint32_t columns = static_cast<uint32_t>(sp[(ax + 1u) % 3u]) * static_cast<uint32_t>(sp[(ax + 2u) % 3u]);
+                wide = an[ax] > 0.0f && columns <= WIDE_FACE_MAX_COLUMNS;
             }
+            fileFaceInBucket(f, hashCell3(ix, iy, iz, u.hashMask), u.detectCount,
+                             faceHashCount, faceHashSlots, false);
         }
     }
 
@@ -235,28 +241,52 @@ __global__ void st_pack_insert_hash_kernel(
         const uint32_t src = __ffs(wideMask) - 1u;
         wideMask &= (wideMask - 1u);
         const uint32_t wf = __shfl_sync(0xFFFFFFFFu, f, src);
-        const int32_t wlx = __shfl_sync(0xFFFFFFFFu, lx, src);
-        const int32_t wly = __shfl_sync(0xFFFFFFFFu, ly, src);
-        const int32_t wlz = __shfl_sync(0xFFFFFFFFu, lz, src);
-        const int32_t wsx = __shfl_sync(0xFFFFFFFFu, sx, src);
-        const int32_t wsy = __shfl_sync(0xFFFFFFFFu, sy, src);
-        const int32_t wsz = __shfl_sync(0xFFFFFFFFu, sz, src);
-        const int32_t wcx = __shfl_sync(0xFFFFFFFFu, ix, src);
-        const int32_t wcy = __shfl_sync(0xFFFFFFFFu, iy, src);
-        const int32_t wcz = __shfl_sync(0xFFFFFFFFu, iz, src);
-        const uint32_t sxy = static_cast<uint32_t>(wsx) * static_cast<uint32_t>(wsy);
-        const uint32_t total = sxy * static_cast<uint32_t>(wsz);
+        const int32_t wlo[3] = { __shfl_sync(0xFFFFFFFFu, lx, src), __shfl_sync(0xFFFFFFFFu, ly, src),
+                                 __shfl_sync(0xFFFFFFFFu, lz, src) };
+        const int32_t wsp[3] = { __shfl_sync(0xFFFFFFFFu, sx, src), __shfl_sync(0xFFFFFFFFu, sy, src),
+                                 __shfl_sync(0xFFFFFFFFu, sz, src) };
+        const int32_t wcell[3] = { __shfl_sync(0xFFFFFFFFu, ix, src), __shfl_sync(0xFFFFFFFFu, iy, src),
+                                   __shfl_sync(0xFFFFFFFFu, iz, src) };
+        // Work in cell units.
+        const float3 pa = f3_mul(readV3(pos, __ldg(faces + wf * 3u)), u.invHashCell);
+        const float3 pb = f3_mul(readV3(pos, __ldg(faces + wf * 3u + 1u)), u.invHashCell);
+        const float3 pc3 = f3_mul(readV3(pos, __ldg(faces + wf * 3u + 2u)), u.invHashCell);
+        const float3 nv = f3_cross(f3_sub(pb, pa), f3_sub(pc3, pa));
+        const float ta[3] = { pa.x, pa.y, pa.z }, tb[3] = { pb.x, pb.y, pb.z }, tc[3] = { pc3.x, pc3.y, pc3.z };
+        const float n[3] = { nv.x, nv.y, nv.z };
+        const float an[3] = { fabsf(nv.x), fabsf(nv.y), fabsf(nv.z) };
+        const uint32_t k = (an[0] >= an[1] && an[0] >= an[2]) ? 0u : ((an[1] >= an[2]) ? 1u : 2u);
+        const uint32_t i = (k + 1u) % 3u, j = (k + 2u) % 3u;
+        const float invNk = 1.0f / n[k];
+        const float halfK = 0.5f * (an[i] + an[j]) * fabsf(invNk);
+        const float qx[3] = { ta[i], tb[i], tc[i] }, qy[3] = { ta[j], tb[j], tc[j] };
+        const float orient = ((qx[1] - qx[0]) * (qy[2] - qy[0]) - (qy[1] - qy[0]) * (qx[2] - qx[0])) >= 0.0f ? 1.0f : -1.0f;
+        const uint32_t si = static_cast<uint32_t>(wsp[i]);
+        const uint32_t total = si * static_cast<uint32_t>(wsp[j]);
         for (uint32_t idx = lane; idx < total; idx += 32u) {
-            const uint32_t cz = idx / sxy;
-            const uint32_t rem = idx - cz * sxy;
-            const uint32_t cy = rem / static_cast<uint32_t>(wsx);
-            const uint32_t cx = rem - cy * static_cast<uint32_t>(wsx);
-            const int32_t x = wlx + static_cast<int32_t>(cx);
-            const int32_t y = wly + static_cast<int32_t>(cy);
-            const int32_t z = wlz + static_cast<int32_t>(cz);
-            const bool home = (x == wcx && y == wcy && z == wcz);
-            fileFaceInBucket(wf, hashCell3(x, y, z, u.hashMask), u.detectCount,
-                             faceHashCount, faceHashSlots, !home);
+            const uint32_t cj = idx / si;
+            const uint32_t ci = idx - cj * si;
+            const float px = static_cast<float>(wlo[i] + static_cast<int32_t>(ci)) + 0.5f;
+            const float py = static_cast<float>(wlo[j] + static_cast<int32_t>(cj)) + 0.5f;
+            // Conservative 2D overlap of the column with the projected triangle.
+            bool inside = true;
+            for (uint32_t t = 0u; t < 3u; ++t) {
+                const uint32_t t1 = (t + 1u) % 3u;
+                const float dx = qx[t1] - qx[t], dy = qy[t1] - qy[t];
+                const float ev = orient * (dx * (py - qy[t]) - dy * (px - qx[t]));
+                if (ev < -0.5f * (fabsf(dx) + fabsf(dy))) inside = false;
+            }
+            if (!inside) continue;
+            const float kc = ta[k] - (n[i] * (px - ta[i]) + n[j] * (py - ta[j])) * invNk;
+            const int32_t k0 = max(static_cast<int32_t>(floorf(kc - halfK)), wlo[k]);
+            const int32_t k1 = min(static_cast<int32_t>(floorf(kc + halfK)), wlo[k] + wsp[k] - 1);
+            for (int32_t kk = k0; kk <= k1; ++kk) {
+                int32_t cc[3];
+                cc[i] = wlo[i] + static_cast<int32_t>(ci); cc[j] = wlo[j] + static_cast<int32_t>(cj); cc[k] = kk;
+                if (cc[0] == wcell[0] && cc[1] == wcell[1] && cc[2] == wcell[2]) continue;   // home cell already filed above
+                fileFaceInBucket(wf, hashCell3(cc[0], cc[1], cc[2], u.hashMask), u.detectCount,
+                                 faceHashCount, faceHashSlots, true);
+            }
         }
     }
 }
