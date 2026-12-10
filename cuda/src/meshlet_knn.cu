@@ -1529,12 +1529,16 @@ __global__ void ms_reuse_ee_kernel(
                         if (sv >= u.totalQueryCount) break;
                         raw = __ldg(vtTop4Slot + sv);
                     }
-                    constexpr uint32_t MAX_FJ = HIGH_RECALL ? 3u : 2u;
+                    // Fast reuse consumes all four cached faces, including virtual samples.
+                    // Preserve high-recall's rotating third endpoint face and top-2 virtual faces.
+                    constexpr uint32_t MAX_FJ = HIGH_RECALL ? 3u : 4u;
                     const uint32_t fLim = (HIGH_RECALL && qi < 2u) ? 3u : 2u;
                     #pragma unroll
                     for (uint32_t fj = 0u; fj < MAX_FJ; ++fj) {
                         if constexpr (HIGH_RECALL) { if (fj >= fLim) break; }
-                        const uint32_t fSlot = ((fj == 0u) ? raw.x : ((fj == 1u) ? raw.y : (evenStep ? raw.z : raw.w))) & MS_ID_MASK;
+                        const uint32_t fSlot = (HIGH_RECALL
+                            ? ((fj == 0u) ? raw.x : ((fj == 1u) ? raw.y : (evenStep ? raw.z : raw.w)))
+                            : msLane4(raw, fj)) & MS_ID_MASK;
                         if (fSlot >= maxSlot) continue;
                         if (fSlot == prevF || (qi >= 1u && fSlot == vt0x) || (qi >= 2u && fSlot == vt1x)) continue;
                         prevF = fSlot;

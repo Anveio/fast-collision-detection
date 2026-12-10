@@ -1363,7 +1363,8 @@ kernel void ms_reuse_ee(
                 msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
                 if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
 
-                // Current-step VT faces: top-2 in fast mode; + rotating {2,3} & reverse scatter in high-recall mode
+                // Fast reuse consumes all four cached faces, including virtual samples.
+                // Preserve high-recall's rotating third endpoint face and top-2 virtual faces.
                 uint totalQ = 2u + (hasVirt ? min(vCnt, 32u) : 0u);
                 uint prevF = MS_INVALID_ID;
                 for (uint qi = 0u; qi < totalQ; qi++) {
@@ -1378,13 +1379,13 @@ kernel void ms_reuse_ee(
 #if MS_HIGH_RECALL
                     uint fLim = (qi < 2u) ? 3u : 2u;
 #else
-                    uint fLim = 2u;
+                    uint fLim = 4u;
 #endif
                     for (uint fj = 0u; fj < fLim; fj++) {
 #if MS_HIGH_RECALL
                         uint fSlot = (fj == 0u) ? vts.x : ((fj == 1u) ? vts.y : (evenStep ? vts.z : vts.w));
 #else
-                        uint fSlot = (fj == 0u) ? vts.x : vts.y;
+                        uint fSlot = vts[fj];
 #endif
                         if (fSlot >= maxSlot) continue;
                         if (fSlot == prevF || (qi >= 1u && fSlot == vt0x) || (qi >= 2u && fSlot == vt1x)) continue;
