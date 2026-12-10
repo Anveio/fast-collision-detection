@@ -20,59 +20,59 @@ cd fast-collision-detection
 bash scripts/score.sh
 ```
 
-Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **12 dynamic over-time trajectories (Suite v3)** — 9 regular-grid stress scenes (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`) plus **3 unstructured, irregular-valence, ID-shuffled scenes** (`10K Unstructured Fold`, `12K Irregular Sleeve` 3D shell, `Coarse-on-Fine Contact`) — reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
+Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **13 dynamic over-time trajectories (Suite v3)** — 10 regular-grid stress scenes (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`, and `8K Approaching Impact` catching `> 0.5r` blind reuse windows) plus **3 unstructured, irregular-valence, ID-shuffled scenes** (`10K Unstructured Fold`, `12K Irregular Sleeve` 3D shell, `Coarse-on-Fine Contact`) — reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
 
-### Current Scoreboard — Suite v3 (12 scenes, 3 Methods × 3 Tiers per Backend — see [LEADERBOARD.md](LEADERBOARD.md))
+### Current Scoreboard — Suite v3 (13 scenes, 3 Methods × 3 Tiers per Backend — see [LEADERBOARD.md](LEADERBOARD.md))
 
 Official tables are **1 table per backend (3 methods × 3 tiers = 9 rows each)**, **maintainer-verified apples-to-apples** on reference hardware (**Apple M5** for Metal; the **exact same NVIDIA Tesla T4** for CUDA and Warp). Tiers are defined by **recall target, not algorithm** — **Tier 1 Exact (`100.0%`)**, **Tier 2 High-Recall (`≥ 99.5%` VT & EE crit)**, **Tier 3 Fast (`≥ 95.0%` VT & EE crit)** — so any method with tunable speed/recall configs can compete across all 3 tiers (`—` marks slots that are structurally approximate or still open).
 
-#### 1. Metal (`Apple M5`, `bash scripts/score.sh` — Suite v3, 12 scenes)
+#### 1. Metal (`Apple M5`, `bash scripts/score.sh` — Suite v3, 13 scenes)
 | Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.239 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **7.566 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.810 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.719 ms** | 100.0% | 98.3% | 98.9% | 97.9% | PASS |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.153 ms** | 99.9% | 99.9% | 99.7% | 99.5% | PASS |
-| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **3.508 ms** | 96.2% | 97.6% | 94.7% | 94.7% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.274 ms** | 99.9% | 99.9% | 99.7% | 99.5% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **3.248 ms** | 96.5% | 97.8% | 95.0% | 95.1% | PASS |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.387 ms** | 99.9% | 99.6% | 99.4% | 98.7% | PASS |
-| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.569 ms** | 99.9% | 99.0% | 99.4% | 97.4% | PASS |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.957 ms** | 99.9% | 99.6% | 99.7% | 99.0% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **3.375 ms** | 99.9% | 99.5% | 99.7% | 98.4% | PASS |
 
-#### 2. CUDA (`NVIDIA Tesla T4`, `bash scripts/score_cuda.sh --device-only` — Suite v3, 12 scenes)
+#### 2. CUDA (`NVIDIA Tesla T4`, `bash scripts/score_cuda.sh --device-only` — Suite v3, 13 scenes)
 | Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.711 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.629 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.567 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.648 ms** | 100.0% | 98.3% | 98.9% | 97.9% | PASS |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.448 ms** | 99.9% | 99.9% | 99.7% | 99.5% | PASS |
-| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **2.999 ms** | 97.5% | 98.4% | 96.2% | 96.0% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.519 ms** | 99.9% | 99.9% | 99.8% | 99.5% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **3.014 ms** | 97.6% | 98.5% | 96.4% | 96.3% | PASS |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.119 ms** | 99.9% | 99.7% | 99.4% | 98.9% | PASS |
-| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.369 ms** | 99.9% | 99.0% | 99.4% | 97.5% | PASS |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.607 ms** | 99.9% | 99.8% | 99.7% | 99.1% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **3.002 ms** | 99.9% | 99.5% | 99.7% | 98.4% | PASS |
 
-#### 3. Warp (`NVIDIA Tesla T4`, `bash scripts/score_warp.sh` — Suite v3, 12 scenes, same T4 as CUDA)
+#### 3. Warp (`NVIDIA Tesla T4`, `bash scripts/score_warp.sh` — Suite v3, 13 scenes, same T4 as CUDA)
 | Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
 |---|---|---|---:|---:|---:|---:|---:|---|
 | `bvh8` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | *(open)* |
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `bvh8` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `warp-fast` | **6.856 ms** | 99.9% | 99.6% | 99.7% | 98.9% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `warp-fast` | **7.128 ms** | 99.9% | 99.6% | 99.8% | 99.0% | PASS |
 | `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **4.567 ms** | 98.7% | 98.2% | 97.6% | 93.2% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **5.163 ms** | 99.4% | 98.9% | 98.9% | 94.8% | PASS |
 
 *(Reference baselines — `grid-hash` `30.8 ms` M5 / `25.7 ms` T4, `Metal Hardware RT` `42.3 ms`, `BVTT Front` `64.7 ms`, `GIPC LBVH` `299.4 ms`, `Newton / Warp` `34.8 ms` overflow-free / `68.8%` VT crit at default `16/32` slots — are listed in **[LEADERBOARD.md](LEADERBOARD.md#reference-baselines-not-hillclimb-targets)**. Contributor-reported L40 Warp numbers are in **[docs/warp.md](docs/warp.md)**.)*
 
 > **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and **`meshlet-knn`** on Metal & CUDA). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
-*Open challenges right now (Suite v3 — 12 scenes; **perf/recall bar:** always-on recall improvements should stay within `≤ 1–5%` runtime cost, otherwise keep the fast mode default or gate behind a budget flag):*
-- **ST-kNN hackers:** `st-knn (hash s=2)` now hits **`99.9% VT / 99.9% EE` crit** (`99.7% / 99.5%` Top-4 after `#83`'s Wing Lemma!) at **`4.15 ms`** on M5 / **`4.32 ms`** on T4, and Tier 3 (`fast, s=6`) runs at **`3.51 ms`** on M5 / **`2.82 ms`** on T4 (`97.4% VT / 98.4% EE` crit) — push Tier 2 under **`3.0 ms`** and Tier 3 under **`2.2 ms`** on M5/T4!
-- **Meshlet-kNN hackers:** `meshlet-knn` now leads **both** Tier 3 (`s=6`: **`2.57 ms`** M5 / **`2.37 ms`** T4 / **`4.57 ms`** Warp) and Tier 2 (`s=6, high`: **`3.39 ms`** M5 at `99.9% / 99.6%` crit, **`3.12 ms`** T4 at `99.9% / 99.7%` crit after `#100`!) — push Tier 2 under **`2.8 ms`** and Tier 3 under **`1.8 ms`**!
-- **BVH8 hackers:** `bvh8 (exact, s=1)` leads Tier 1 Exact (`100.0%`) at **`6.24 ms`** on M5 / **`6.53 ms`** on T4, and `bvh8 (amort, s=2)` dropped to **`4.81 ms`** M5 / **`4.40 ms`** T4 after `#66` — push Tier 1 Exact under **`5.0 ms`** across all 12 scenes while preserving `100.0%` recall!
+*Open challenges right now (Suite v3 — 13 scenes; **perf/recall bar:** always-on recall improvements should stay within `≤ 1–5%` runtime cost, otherwise keep the fast mode default or gate behind a budget flag):*
+- **ST-kNN hackers:** `st-knn (hash s=2)` hits **`99.9% VT / 99.9% EE` crit** (`99.7% / 99.5%` Top-4 after `#83`'s Wing Lemma!) at **`4.27 ms`** on M5 / **`4.52 ms`** on T4, and Tier 3 (`fast, s=6`) runs at **`3.25 ms`** on M5 / **`3.01 ms`** on T4 (`96.5–97.6% VT / 97.8–98.5% EE` crit) — push Tier 2 under **`3.0 ms`** and Tier 3 under **`2.2 ms`** on M5/T4!
+- **Meshlet-kNN hackers:** With the physical `0.45r` no-tunneling CFL bound + `#91` 4-candidate reuse, `meshlet-knn (s=6)` hits **`99.9% VT / 99.5% EE` crit** at **`3.38 ms`** M5 / **`3.00 ms`** T4 (and `s=6, high` hits **`99.9% / 99.8%` crit** at **`3.61 ms`** T4 / **`3.96 ms`** M5) — push Tier 2 under **`2.8 ms`** and Tier 3 under **`2.0 ms`**!
+- **BVH8 hackers:** `bvh8 (exact, s=1)` leads Tier 1 Exact (`100.0%`) at **`6.63 ms`** on T4, and `bvh8 (amort, s=2)` runs at **`4.72 ms`** M5 / **`4.65 ms`** T4 after `#66` — push Tier 1 Exact under **`5.0 ms`** across all 13 scenes while preserving `100.0%` recall!
 - **Shared Core (`core/` & `fcd_gpu_common.h`):** Both Metal and CUDA now share `core/src/collision_mesh.cpp`, `core/include/fcd_core.h`, and `Sources/FastCollision/Resources/fcd_gpu_common.h` (`FcdStTop4`, `FcdStVtTop4`, geometry math, reservoir sampling) to eliminate backend drift.
 
 ---
