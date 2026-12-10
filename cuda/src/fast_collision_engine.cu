@@ -154,20 +154,30 @@ public:
     BvhBounds* d_bvh8EdgeScratchA = nullptr;
     BvhBounds* d_bvh8EdgeScratchB = nullptr;
 
-    // GridHash state buffers
-    uint32_t  gridBuckets = 16384;
-    uint32_t* d_gridFaceHash = nullptr;
-    uint32_t* d_gridEdgeHash = nullptr;
-    uint32_t* d_gridFaceCount = nullptr;
-    uint32_t* d_gridEdgeCount = nullptr;
-    uint32_t* d_gridFaceOffset = nullptr;
-    uint32_t* d_gridEdgeOffset = nullptr;
-    uint32_t* d_gridFaceCursor = nullptr;
-    uint32_t* d_gridEdgeCursor = nullptr;
-    uint32_t* d_gridFaceBlockSums = nullptr;
-    uint32_t* d_gridEdgeBlockSums = nullptr;
-    uint32_t* d_gridFaceSorted = nullptr;
-    uint32_t* d_gridEdgeSorted = nullptr;
+    // GridHash state buffers (lazily allocated on first GRID_HASH use / setBackend)
+    uint32_t     gridBuckets = 16384;
+    uint32_t     gridFaceEntryCap = 0;
+    uint32_t     gridEdgeEntryCap = 0;
+    bool         gridReady = false;
+    GridFaceRec* d_gridFaceBoxes = nullptr;
+    GridEdgeRec* d_gridEdgeBoxes = nullptr;
+    uint32_t*    d_gridFaceCount = nullptr;
+    uint32_t*    d_gridEdgeCount = nullptr;
+    uint32_t*    d_gridFaceOffset = nullptr;
+    uint32_t*    d_gridEdgeOffset = nullptr;
+    uint32_t*    d_gridFaceCursor = nullptr;
+    uint32_t*    d_gridEdgeCursor = nullptr;
+    uint32_t*    d_gridFaceBlockSums = nullptr;
+    uint32_t*    d_gridEdgeBlockSums = nullptr;
+    GridFaceRec* d_gridFaceSorted = nullptr;
+    GridEdgeRec* d_gridEdgeSorted = nullptr;
+    uint32_t*    d_gridOverflowCnt = nullptr;
+    GridFaceRec* d_gridFaceOverflow = nullptr;
+    GridEdgeRec* d_gridEdgeOverflow = nullptr;
+    uint32_t*    d_gridVertOrder = nullptr;
+    uint32_t*    d_gridEdgeOrder = nullptr;
+    uint4*       d_gridPrevVt = nullptr;
+    uint4*       d_gridPrevEe = nullptr;
 
     // Meshlet-kNN state (lazily constructed on first use)
     std::unique_ptr<MeshletKnnCuda> meshletKnn;
@@ -368,21 +378,8 @@ public:
         d_bvh8EdgeScratchA = allocZeroDevice<BvhBounds>(eScratchA);
         d_bvh8EdgeScratchB = allocZeroDevice<BvhBounds>(eScratchB);
 
-        // GridHash buffers (exact counting-sort spatial hash)
-        gridBuckets = (std::max(f, e) <= 16384u) ? 16384u : 65536u;
-        const uint32_t gridBlocks = gridBuckets / 256u;
-        d_gridFaceHash      = allocZeroDevice<uint32_t>(std::max<size_t>(1, f));
-        d_gridEdgeHash      = allocZeroDevice<uint32_t>(std::max<size_t>(1, e));
-        d_gridFaceCount     = allocZeroDevice<uint32_t>(gridBuckets);
-        d_gridEdgeCount     = allocZeroDevice<uint32_t>(gridBuckets);
-        d_gridFaceOffset    = allocZeroDevice<uint32_t>(gridBuckets);
-        d_gridEdgeOffset    = allocZeroDevice<uint32_t>(gridBuckets);
-        d_gridFaceCursor    = allocZeroDevice<uint32_t>(gridBuckets);
-        d_gridEdgeCursor    = allocZeroDevice<uint32_t>(gridBuckets);
-        d_gridFaceBlockSums = allocZeroDevice<uint32_t>(std::max<size_t>(1, gridBlocks));
-        d_gridEdgeBlockSums = allocZeroDevice<uint32_t>(std::max<size_t>(1, gridBlocks));
-        d_gridFaceSorted    = allocZeroDevice<uint32_t>(std::max<size_t>(1, f));
-        d_gridEdgeSorted    = allocZeroDevice<uint32_t>(std::max<size_t>(1, e));
+        // GridHash bucket count (buffers allocated lazily via ensureGridHash)
+        gridBuckets = (std::max(f, e) <= 8192u) ? 16384u : 65536u;
 
         // Standalone buffers
         d_standalonePos      = uploadDevice(mesh.restPositions);
@@ -407,12 +404,6 @@ public:
             !d_bvh8PrevVt || !d_bvh8PrevEe || !d_bvh8SweptRanges ||
             !d_bvh8FaceScratchA || !d_bvh8FaceScratchB ||
             !d_bvh8EdgeScratchA || !d_bvh8EdgeScratchB ||
-            !d_gridFaceHash || !d_gridEdgeHash ||
-            !d_gridFaceCount || !d_gridEdgeCount ||
-            !d_gridFaceOffset || !d_gridEdgeOffset ||
-            !d_gridFaceCursor || !d_gridEdgeCursor ||
-            !d_gridFaceBlockSums || !d_gridEdgeBlockSums ||
-            !d_gridFaceSorted || !d_gridEdgeSorted ||
             !d_standalonePos || !h_pinnedPos || !d_standaloneVtV || !d_standaloneVtF ||
             !d_standaloneEe0 || !d_standaloneEe1 || !d_standaloneCounters ||
             !h_pinnedCounters) {
@@ -420,6 +411,9 @@ public:
         }
 
         if (!reset()) return;
+        if (config.backend == FCD_BACKEND_GRID_HASH) {
+            if (!ensureGridHash()) return;
+        }
         if (config.backend == FCD_BACKEND_MESHLET_KNN) {
             const bool wantHigh = (config.meshlet_high_recall != 0u);
             meshletKnn = std::make_unique<MeshletKnnCuda>(mesh, config.query_radius, wantHigh, stream);
@@ -478,8 +472,8 @@ public:
         cudaFree(d_bvh8FaceScratchB);
         cudaFree(d_bvh8EdgeScratchA);
         cudaFree(d_bvh8EdgeScratchB);
-        cudaFree(d_gridFaceHash);
-        cudaFree(d_gridEdgeHash);
+        cudaFree(d_gridFaceBoxes);
+        cudaFree(d_gridEdgeBoxes);
         cudaFree(d_gridFaceCount);
         cudaFree(d_gridEdgeCount);
         cudaFree(d_gridFaceOffset);
@@ -490,6 +484,13 @@ public:
         cudaFree(d_gridEdgeBlockSums);
         cudaFree(d_gridFaceSorted);
         cudaFree(d_gridEdgeSorted);
+        cudaFree(d_gridOverflowCnt);
+        cudaFree(d_gridFaceOverflow);
+        cudaFree(d_gridEdgeOverflow);
+        cudaFree(d_gridVertOrder);
+        cudaFree(d_gridEdgeOrder);
+        cudaFree(d_gridPrevVt);
+        cudaFree(d_gridPrevEe);
         cudaFree(d_standalonePos);
         cudaFree(d_standaloneVtV);
         cudaFree(d_standaloneVtF);
@@ -503,9 +504,111 @@ public:
         if (stream) cudaStreamDestroy(stream);
     }
 
+    bool ensureGridHash() {
+        if (gridReady) return true;
+        const uint32_t v = mesh.vertexCount;
+        const uint32_t f = mesh.faceCount;
+        const uint32_t e = mesh.edgeCount;
+        const uint32_t gridBlocks = gridBuckets / 256u;
+        gridFaceEntryCap = std::max<uint32_t>(f * 6u, 4096u);
+        gridEdgeEntryCap = std::max<uint32_t>(e * 6u, 4096u);
+
+        d_gridFaceBoxes     = allocZeroDevice<GridFaceRec>(std::max<size_t>(1, f));
+        d_gridEdgeBoxes     = allocZeroDevice<GridEdgeRec>(std::max<size_t>(1, e));
+        d_gridFaceCount     = allocZeroDevice<uint32_t>(gridBuckets);
+        d_gridEdgeCount     = allocZeroDevice<uint32_t>(gridBuckets);
+        d_gridFaceOffset    = allocZeroDevice<uint32_t>(gridBuckets);
+        d_gridEdgeOffset    = allocZeroDevice<uint32_t>(gridBuckets);
+        d_gridFaceCursor    = allocZeroDevice<uint32_t>(gridBuckets);
+        d_gridEdgeCursor    = allocZeroDevice<uint32_t>(gridBuckets);
+        d_gridFaceBlockSums = allocZeroDevice<uint32_t>(std::max<size_t>(1, gridBlocks));
+        d_gridEdgeBlockSums = allocZeroDevice<uint32_t>(std::max<size_t>(1, gridBlocks));
+        d_gridFaceSorted    = allocZeroDevice<GridFaceRec>(gridFaceEntryCap);
+        d_gridEdgeSorted    = allocZeroDevice<GridEdgeRec>(gridEdgeEntryCap);
+        d_gridOverflowCnt   = allocZeroDevice<uint32_t>(4);
+        d_gridFaceOverflow  = allocZeroDevice<GridFaceRec>(std::max<size_t>(1, f));
+        d_gridEdgeOverflow  = allocZeroDevice<GridEdgeRec>(std::max<size_t>(1, e));
+        d_gridPrevVt        = allocZeroDevice<uint4>(std::max<size_t>(1, v));
+        d_gridPrevEe        = allocZeroDevice<uint4>(std::max<size_t>(1, e));
+
+        // Rest-pose Morton query order for warp-coherent cell lookups.
+        float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+        float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+        for (uint32_t i = 0; i < v; ++i) {
+            const float x = mesh.restPositions[i * 3 + 0];
+            const float y = mesh.restPositions[i * 3 + 1];
+            const float z = mesh.restPositions[i * 3 + 2];
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        const float invX = 1.0f / fmaxf(maxX - minX, 1e-6f);
+        const float invY = 1.0f / fmaxf(maxY - minY, 1e-6f);
+        const float invZ = 1.0f / fmaxf(maxZ - minZ, 1e-6f);
+        auto expand10 = [](uint32_t x) -> uint32_t {
+            x &= 0x3FFu;
+            x = (x | (x << 16)) & 0x030000FFu;
+            x = (x | (x << 8))  & 0x0300F00Fu;
+            x = (x | (x << 4))  & 0x030C30C3u;
+            x = (x | (x << 2))  & 0x09249249u;
+            return x;
+        };
+        auto morton = [&](float x, float y, float z) -> uint32_t {
+            const uint32_t ix = static_cast<uint32_t>(fminf(fmaxf((x - minX) * invX, 0.0f), 1.0f) * 1023.0f);
+            const uint32_t iy = static_cast<uint32_t>(fminf(fmaxf((y - minY) * invY, 0.0f), 1.0f) * 1023.0f);
+            const uint32_t iz = static_cast<uint32_t>(fminf(fmaxf((z - minZ) * invZ, 0.0f), 1.0f) * 1023.0f);
+            return expand10(ix) | (expand10(iy) << 1) | (expand10(iz) << 2);
+        };
+        std::vector<std::pair<uint32_t, uint32_t>> vKeys(v);
+        for (uint32_t i = 0; i < v; ++i) {
+            vKeys[i] = { morton(mesh.restPositions[i * 3], mesh.restPositions[i * 3 + 1], mesh.restPositions[i * 3 + 2]), i };
+        }
+        std::sort(vKeys.begin(), vKeys.end());
+        std::vector<uint32_t> hVertOrder(v);
+        for (uint32_t i = 0; i < v; ++i) hVertOrder[i] = vKeys[i].second;
+        d_gridVertOrder = uploadDevice(hVertOrder);
+
+        std::vector<std::pair<uint32_t, uint32_t>> eKeys(e);
+        for (uint32_t i = 0; i < e; ++i) {
+            const uint32_t a = mesh.edges[i * 2 + 0], b = mesh.edges[i * 2 + 1];
+            const float mx = 0.5f * (mesh.restPositions[a * 3 + 0] + mesh.restPositions[b * 3 + 0]);
+            const float my = 0.5f * (mesh.restPositions[a * 3 + 1] + mesh.restPositions[b * 3 + 1]);
+            const float mz = 0.5f * (mesh.restPositions[a * 3 + 2] + mesh.restPositions[b * 3 + 2]);
+            eKeys[i] = { morton(mx, my, mz), i };
+        }
+        std::sort(eKeys.begin(), eKeys.end());
+        std::vector<uint32_t> hEdgeOrder(e);
+        for (uint32_t i = 0; i < e; ++i) hEdgeOrder[i] = eKeys[i].second;
+        d_gridEdgeOrder = uploadDevice(hEdgeOrder);
+
+        if (!d_gridFaceBoxes || !d_gridEdgeBoxes || !d_gridFaceCount || !d_gridEdgeCount ||
+            !d_gridFaceOffset || !d_gridEdgeOffset || !d_gridFaceCursor || !d_gridEdgeCursor ||
+            !d_gridFaceBlockSums || !d_gridEdgeBlockSums || !d_gridFaceSorted || !d_gridEdgeSorted ||
+            !d_gridOverflowCnt || !d_gridFaceOverflow || !d_gridEdgeOverflow ||
+            !d_gridVertOrder || !d_gridEdgeOrder || !d_gridPrevVt || !d_gridPrevEe) {
+            return false;
+        }
+        if (!cudaOk(cudaMemsetAsync(d_gridPrevVt, 0xFF, std::max<size_t>(1, v) * sizeof(uint4), stream))) return false;
+        if (!cudaOk(cudaMemsetAsync(d_gridPrevEe, 0xFF, std::max<size_t>(1, e) * sizeof(uint4), stream))) return false;
+        if (!cudaOk(cudaStreamSynchronize(stream))) return false;
+        gridReady = true;
+        return true;
+    }
+
     void setBackend(FcdBackend backend) {
         const bool changed = (config.backend != backend);
         config.backend = backend;
+        if (backend == FCD_BACKEND_GRID_HASH) {
+            ScopedCudaDevice guard(deviceId);
+            if (!guard.ok) return;
+            if (!gridReady) {
+                (void)ensureGridHash();
+            } else if (changed && d_gridPrevVt && d_gridPrevEe) {
+                (void)cudaMemsetAsync(d_gridPrevVt, 0xFF, std::max<size_t>(1, static_cast<size_t>(mesh.vertexCount)) * sizeof(uint4), stream);
+                (void)cudaMemsetAsync(d_gridPrevEe, 0xFF, std::max<size_t>(1, static_cast<size_t>(mesh.edgeCount)) * sizeof(uint4), stream);
+                (void)cudaStreamSynchronize(stream);
+            }
+        }
         if (backend == FCD_BACKEND_MESHLET_KNN) {
             ScopedCudaDevice guard(deviceId);
             if (!guard.ok) return;
@@ -549,6 +652,10 @@ public:
         if (d_bvh8PrevVt && d_bvh8PrevEe) {
             ok = cudaOk(cudaMemsetAsync(d_bvh8PrevVt, 0xFF, static_cast<size_t>(mesh.vertexCount) * bvhTopK * sizeof(uint32_t), stream)) && ok;
             ok = cudaOk(cudaMemsetAsync(d_bvh8PrevEe, 0xFF, static_cast<size_t>(mesh.edgeCount) * bvhTopK * sizeof(uint32_t), stream)) && ok;
+        }
+        if (d_gridPrevVt && d_gridPrevEe) {
+            ok = cudaOk(cudaMemsetAsync(d_gridPrevVt, 0xFF, std::max<size_t>(1, static_cast<size_t>(mesh.vertexCount)) * sizeof(uint4), stream)) && ok;
+            ok = cudaOk(cudaMemsetAsync(d_gridPrevEe, 0xFF, std::max<size_t>(1, static_cast<size_t>(mesh.edgeCount)) * sizeof(uint4), stream)) && ok;
         }
         if (meshletKnn) {
             ok = cudaOk(meshletKnn->reset(stream)) && ok;
@@ -651,32 +758,45 @@ public:
         }
 
         if (config.backend == FCD_BACKEND_GRID_HASH) {
+            if (!gridReady && !ensureGridHash()) return -1;
             ++stepCounter;
             GridHashCudaParams gridU{};
-            gridU.vertexCount   = mesh.vertexCount;
-            gridU.faceCount     = mesh.faceCount;
-            gridU.edgeCount     = mesh.edgeCount;
-            gridU.maxVtPairs    = maxVt;
-            gridU.maxEePairs    = maxEe;
-            gridU.hashBuckets   = gridBuckets;
-            gridU.hashMask      = gridBuckets - 1u;
-            gridU.numBlocks     = gridBuckets / 256u;
-            const float cellF   = fmaxf(2.0f * qR + 1.6f * mesh.avgEdgeLen, qR * 2.1f);
-            const float cellE   = fmaxf(2.0f * qR + 2.0f * mesh.avgEdgeLen, qR * 2.1f);
-            gridU.invCellF      = 1.0f / cellF;
-            gridU.invCellE      = 1.0f / cellE;
-            gridU.queryRadiusSq = qR * qR;
-            gridU.pad0          = 0u;
+            gridU.vertexCount    = mesh.vertexCount;
+            gridU.faceCount      = mesh.faceCount;
+            gridU.edgeCount      = mesh.edgeCount;
+            gridU.maxVtPairs     = maxVt;
+            gridU.maxEePairs     = maxEe;
+            gridU.hashBuckets    = gridBuckets;
+            gridU.hashMask       = gridBuckets - 1u;
+            gridU.numBlocks      = gridBuckets / 256u;
+            const float maxHEF   = 0.75f * mesh.avgEdgeLen;
+            const float maxHEE   = 0.65f * mesh.avgEdgeLen;
+            const float cellF    = qR + maxHEF;
+            const float cellE    = qR + 2.0f * maxHEE;
+            gridU.invCellF       = 1.0f / cellF;
+            gridU.invCellE       = 1.0f / cellE;
+            gridU.queryRadiusSq  = qR * qR;
+            gridU.queryRadius    = qR;
+            gridU.faceEntryCap   = gridFaceEntryCap;
+            gridU.edgeEntryCap   = gridEdgeEntryCap;
+            gridU.maxHalfExtentF = maxHEF;
+            gridU.maxHalfExtentE = maxHEE;
+            gridU.cellSizeF      = cellF;
+            gridU.cellSizeE      = cellE;
+            gridU.pad0           = 0u;
+            gridU.pad1           = 0u;
 
             const cudaError_t err = launchGridHash(
                 gridU,
                 d_pos, d_faces, d_edges, d_vertAdj8,
-                d_gridFaceHash, d_gridEdgeHash,
+                d_gridFaceBoxes, d_gridEdgeBoxes,
                 d_gridFaceCount, d_gridEdgeCount,
                 d_gridFaceOffset, d_gridEdgeOffset,
                 d_gridFaceCursor, d_gridEdgeCursor,
                 d_gridFaceBlockSums, d_gridEdgeBlockSums,
                 d_gridFaceSorted, d_gridEdgeSorted,
+                d_gridOverflowCnt, d_gridFaceOverflow, d_gridEdgeOverflow,
+                d_gridVertOrder, d_gridEdgeOrder, d_gridPrevVt, d_gridPrevEe,
                 d_counters, d_vtV, d_vtF, d_ee0, d_ee1,
                 targetStream
             );

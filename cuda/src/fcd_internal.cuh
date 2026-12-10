@@ -153,6 +153,17 @@ cudaError_t launchBvh8(
     cudaStream_t stream
 );
 
+struct alignas(16) GridFaceRec {
+    float4 p0Id;  // xyz = p0, w = __uint_as_float(fid)
+    float4 p1Tag; // xyz = p1, w = __uint_as_float(cellTag / mode)
+    float4 p2Pad; // xyz = p2, w = unused
+};
+
+struct alignas(16) GridEdgeRec {
+    float4 p0Id;  // xyz = p0, w = __uint_as_float(eid)
+    float4 p1Tag; // xyz = p1, w = __uint_as_float(cellTag / mode)
+};
+
 struct GridHashCudaParams {
     uint32_t vertexCount;
     uint32_t faceCount;
@@ -165,7 +176,15 @@ struct GridHashCudaParams {
     float    invCellF;
     float    invCellE;
     float    queryRadiusSq;
+    float    queryRadius;
+    uint32_t faceEntryCap;
+    uint32_t edgeEntryCap;
+    float    maxHalfExtentF;
+    float    maxHalfExtentE;
+    float    cellSizeF;
+    float    cellSizeE;
     uint32_t pad0;
+    uint32_t pad1;
 };
 
 cudaError_t launchGridHash(
@@ -174,8 +193,8 @@ cudaError_t launchGridHash(
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint4* d_vertAdj8,
-    uint32_t* d_faceHash,
-    uint32_t* d_edgeHash,
+    GridFaceRec* d_faceBoxes,
+    GridEdgeRec* d_edgeBoxes,
     uint32_t* d_faceCounts,
     uint32_t* d_edgeCounts,
     uint32_t* d_faceOffsets,
@@ -184,8 +203,15 @@ cudaError_t launchGridHash(
     uint32_t* d_edgeCursor,
     uint32_t* d_faceBlockSums,
     uint32_t* d_edgeBlockSums,
-    uint32_t* d_faceSorted,
-    uint32_t* d_edgeSorted,
+    GridFaceRec* d_faceSorted,
+    GridEdgeRec* d_edgeSorted,
+    uint32_t* d_overflowCnt,
+    GridFaceRec* d_faceOverflow,
+    GridEdgeRec* d_edgeOverflow,
+    const uint32_t* d_vertOrder,
+    const uint32_t* d_edgeOrder,
+    uint4* d_prevVt,
+    uint4* d_prevEe,
     uint32_t* d_counters,
     uint32_t* d_vtV,
     uint32_t* d_vtF,
