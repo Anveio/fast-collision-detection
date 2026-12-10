@@ -503,6 +503,41 @@ inline uint bvh8CompactHitsStream(device const Bvh8Node* nd, half3 loH, half3 hi
     return mask;
 }
 
+// Same FP16 test (Apple GPUs run half at full rate), also returning each child's lower-bound
+// box distance for closest-child-first descent and the leaf crease reject.
+inline uint bvh8CompactHitsStreamD2(device const Bvh8Node* nd, half3 loH, half3 hiH, half r2H, thread float* cd2) {
+    half4 g = max(max(nd->minX0 - hiH.x, loH.x - nd->maxX0), half4(0.0h));
+    half4 d2 = g * g;
+    g = max(max(nd->minY0 - hiH.y, loH.y - nd->maxY0), half4(0.0h));
+    d2 = fma(g, g, d2);
+    g = max(max(nd->minZ0 - hiH.z, loH.z - nd->maxZ0), half4(0.0h));
+    d2 = fma(g, g, d2);
+    uint mask = uint(d2.x <= r2H) | (uint(d2.y <= r2H) << 1u) | (uint(d2.z <= r2H) << 2u) | (uint(d2.w <= r2H) << 3u);
+    cd2[0] = float(d2.x); cd2[1] = float(d2.y); cd2[2] = float(d2.z); cd2[3] = float(d2.w);
+
+    g = max(max(nd->minX1 - hiH.x, loH.x - nd->maxX1), half4(0.0h));
+    d2 = g * g;
+    g = max(max(nd->minY1 - hiH.y, loH.y - nd->maxY1), half4(0.0h));
+    d2 = fma(g, g, d2);
+    g = max(max(nd->minZ1 - hiH.z, loH.z - nd->maxZ1), half4(0.0h));
+    d2 = fma(g, g, d2);
+    mask |= (uint(d2.x <= r2H) << 4u) | (uint(d2.y <= r2H) << 5u) | (uint(d2.z <= r2H) << 6u) | (uint(d2.w <= r2H) << 7u);
+    cd2[4] = float(d2.x); cd2[5] = float(d2.y); cd2[6] = float(d2.z); cd2[7] = float(d2.w);
+    return mask;
+}
+
+// Closest-child-first: the set bit with the smallest box distance (ties -> lowest index).
+inline uint bvh8ArgMinChild(uint mask, thread const float* cd2) {
+    uint best = ctz(mask);
+    float bestD2 = INFINITY;
+    for (uint c = 0u; c < 8u; c++) {
+        bool take = ((mask >> c) & 1u) != 0u && cd2[c] < bestD2;
+        bestD2 = take ? cd2[c] : bestD2;
+        best = take ? c : best;
+    }
+    return best;
+}
+
 // Clear leaf bits for primitives already seeded into topSlot during warm start.
 inline void bvh8ClearWarmSlots(thread uint& mask, uint pBase, thread const uint* topSlot) {
     #pragma unroll
@@ -646,14 +681,23 @@ inline void bvh8QueryBoth(
             }
         }
 
+        float cd2[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         while (hasNode) {
             uint mask = boxTest
                 ? bvh8BoxHitsStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loH, hiH)
-                : bvh8CompactHitsStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loH, hiH, r2H);
+                : bvh8CompactHitsStreamD2(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loH, hiH, r2H, cd2);
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
                 if (hasWarm && mask != 0u) bvh8ClearWarmSlots(mask, pBase, topSlot);
+                // Early AABB crease reject: the child box distance lower-bounds the triangle distance.
+                // 10% margin covers FP16 subnormal rounding of d2 near the crease radius.
+                uint creaseFar = 0u;
+                if (!boxTest) {
+                    for (uint c = 0u; c < 8u; c++) {
+                        creaseFar |= (cd2[c] > BVH_CREASE_R2 * 1.1f) ? (1u << c) : 0u;
+                    }
+                }
                 if (mask != 0u) {
                     bool adjLoaded = false;
                     uint4 adj0 = uint4(0xFFFFFFFFu), adj1 = uint4(0xFFFFFFFFu);
@@ -669,6 +713,7 @@ inline void bvh8QueryBoth(
                             adjLoaded = true;
                         }
                         bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
+                        if (isAdj && ((creaseFar >> c) & 1u) != 0u) continue;
                         float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                         // Keep 1-ring pairs inside the crease radius, as StKnn.metal and the oracle do.
                         if (isAdj && d2 >= BVH_CREASE_R2) continue;
@@ -718,7 +763,15 @@ inline void bvh8QueryBoth(
                 if (mask != 0u) {
                     uint nextLvl = curLvl - 1u;
                     uint cBase = curIdx << 3u;
-                    uint firstC = bvh8TakeFirstChild<filterWide>(mask, original);
+                    uint firstC;
+                    if (!filterWide && !boxTest) {
+                        // Unfiltered distance test: descend into the nearest child first so the
+                        // Top-K radius shrinks early. Filtered/box paths keep the first-child rule.
+                        firstC = bvh8ArgMinChild(mask, cd2);
+                        mask &= ~(1u << firstC);
+                    } else {
+                        firstC = bvh8TakeFirstChild<filterWide>(mask, original);
+                    }
                     if (mask != 0u) {
                         trail |= ulong(mask) << (nextLvl * 8u);
                     }
