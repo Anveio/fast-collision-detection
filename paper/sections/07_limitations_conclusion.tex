@@ -12,4 +12,4 @@ Equation~\eqref{eq:littles} and Lemma~\ref{lem:wing} isolate the structural fail
 
 \paragraph{Conclusion.}
 \emph{Spatio-Temporal Neighbor Caching} (\STNC{}) reframes dynamic proximity detection from a stateless per-substep spatial rebuild into a fixed-budget temporal cache refreshed by graph propagation, reverse feedback, and CFL-gated spatial discovery.
-Across 13 dynamic scenes and four GPU backends, \STNCHash{} and \STNCMeshlet{} achieve up to $99.9\%$ critical recall at $1.5\times$--$2.2\times$ the speed of our optimized exact FP16 BVH8, with zero invalid pairs.
+Across 13 dynamic scenes on Metal and CUDA, \STNCHash{} and \STNCMeshlet{} achieve up to $99.9\%$ critical recall at $1.3\times$--$2.2\times$ the speed of our optimized exact FP16 BVH8, with zero invalid pairs.
