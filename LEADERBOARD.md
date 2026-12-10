@@ -74,8 +74,8 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 | Baseline | Hardware / Suite | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `grid-hash (exact)` (Metal) | Apple M5 / Suite v3 (13) | **32.267 ms** | 99.7% | 99.9% | 99.8% | 99.9% | 0.30x | PASS |
-| `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (13) | **26.864 ms** | 99.8% | 99.9% | 99.8% | 99.9% | 0.30x | PASS |
+| `grid-hash (exact)` (Metal) | Apple M5 / Suite v3 (13) | **17.490 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |
+| `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (13) | **15.028 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |
 | `Metal Hardware RT` (`baselines/metal_rt/`) | Apple M5 / Suite v2 (9) | **42.280 ms** | — | — | — | — | — | REF |
 | `BVTT Front Tracking` (`baselines/bvtt_front/`) | Apple M5 / Suite v2 (9) | **64.675 ms** | — | — | — | — | — | REF |
 | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`) | Tesla T4 / Suite v2 (9) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
