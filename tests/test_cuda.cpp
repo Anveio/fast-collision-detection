@@ -553,6 +553,37 @@ void testMultiGpuDeviceIsolation() {
            static_cast<double>(leakedBytes) / (1024.0 * 1024.0));
 }
 
+void testMeshletApproachingSheetsNoTunneling() {
+    std::printf("[test] CUDA meshlet-knn approaching sheets no-tunneling CFL bound\n");
+    const float qR = 0.01f;
+    auto makeFrame = [](float gap) {
+        const float h = 0.5f * gap;
+        return std::vector<float>{
+            -0.02f, -h, -0.02f,   0.02f, -h, -0.02f,   0.0f, -h, 0.02f,
+            -0.02f,  h, -0.02f,   0.02f,  h, -0.02f,   0.0f,  h, 0.02f,
+        };
+    };
+    const std::vector<uint32_t> faces = {0, 1, 2, 3, 4, 5};
+    const auto rest = makeFrame(1.4f * qR);
+    FcdConfig cfg{};
+    cfg.backend = FCD_BACKEND_MESHLET_KNN;
+    cfg.query_radius = qR;
+    cfg.max_vt_pairs = 128;
+    cfg.max_ee_pairs = 128;
+    FcdDetector* det = fcd_create(rest.data(), 6, faces.data(), 2, &cfg);
+    CHECK(det != nullptr, "meshlet-knn detector create failed");
+    const float gaps[] = {1.4f * qR, 1.0f * qR, 0.6f * qR, 0.2f * qR};
+    FcdDetectStats st{};
+    for (float g : gaps) {
+        const auto pos = makeFrame(g);
+        CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &st) == 0,
+              "meshlet-knn approaching sheets detect failed");
+    }
+    CHECK(st.vt_count > 0u && st.ee_count > 0u,
+          "expected VT and EE contacts before approaching sheets cross");
+    fcd_destroy(det);
+}
+
 } // namespace
 
 int main() {
@@ -566,6 +597,7 @@ int main() {
     testCudaGraphCaptureAllBackends();
     testCudaGraphAfterSetBackendAndRebuildGuard();
     testMeshletQueryRadiusIncreaseAndCapture();
+    testMeshletApproachingSheetsNoTunneling();
     testMultiGpuDeviceIsolation();
 
     if (g_failures == 0) {
